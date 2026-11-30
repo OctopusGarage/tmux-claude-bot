@@ -1125,8 +1125,19 @@ function hasLinkedAcceptedBlockedRecoveryArtifact(
   linkedTaskIds: readonly string[],
   byTaskId: ReadonlyMap<string, ScheduledTaskRecord>,
 ): boolean {
-  return linkedAcceptedBlockedClosureRecords(linkedTaskIds, [], byTaskId).some((record) =>
-    acceptedBlockedRecoveryArtifact(record.reportPath),
+  // A resolved diagnostic still identifies a historical aggregate closure. Its
+  // repair status limits projection, not whether original evidence is reconsidered.
+  return (
+    linkedTaskIds.some((taskId) => {
+      const record = byTaskId.get(taskId);
+      return (
+        record?.source === "autopilot-delegate" &&
+        acceptedBlockedRecoveryArtifact(record.reportPath)
+      );
+    }) ||
+    linkedAcceptedBlockedClosureRecords(linkedTaskIds, [], byTaskId).some((record) =>
+      acceptedBlockedRecoveryArtifact(record.reportPath),
+    )
   );
 }
 

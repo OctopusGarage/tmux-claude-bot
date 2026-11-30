@@ -2006,3 +2006,16 @@ that an earlier runtime failure was repaired.
 Regression coverage is in `tests/agent-config-resolver.test.ts`,
 `tests/command/context-reset.test.ts` and
 `tests/command/managed-context-reset.test.ts`.
+
+### Resolved investigation and original recovery evidence
+
+Project recovery detects linked accepted-blocked investigation artifacts even
+when their ledger repair outcome is already resolved (for example,
+`not-reproducible`). That outcome prevents rewriting the investigation itself;
+it does not suppress reconsideration of the original missing execution. Otherwise
+an older aggregate can re-block originals before another queue reopens them on
+the next tick. The same original retry budget, active ownership and authoritative
+external/uncertain-execution boundaries remain binding. Repeated reconciliation
+must retain one pending owner through admission deferrals, without replacement
+queue churn. `tests/tasks/project-recovery-original-closure.test.ts` covers this
+resolved-diagnostic boundary and stable repeated passes.
