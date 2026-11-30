@@ -101,6 +101,63 @@ function fixture(
 }
 
 describe("original task evidence survives generic accepted-blocked closure", () => {
+  it.each(["not-reproducible", "fixed", "superseded", "completed"] as const)(
+    "does not reclose missing originals from a resolved accepted-blocked investigation: %s",
+    async (repairStatus) => {
+      const f = fixture(undefined, 2);
+      const runDir = join(process.env.TCB_STATE_DIR ?? "", "resolved-investigation");
+      mkdirSync(runDir, { recursive: true });
+      writeFileSync(
+        join(runDir, "supervisor-final-summary.json"),
+        JSON.stringify({ status: "blocked", reviewGate: { decision: "block" } }),
+      );
+      writeFileSync(
+        join(runDir, "system-gate.json"),
+        JSON.stringify({ accepted: true, resultStatus: "blocked" }),
+      );
+      const recoveryId = "autopilot:resolved-investigation";
+      f.ledger.expect({
+        taskId: recoveryId,
+        source: "autopilot-delegate",
+        name: "suite recovery",
+        scheduledAt: 1500,
+      });
+      f.ledger.fail(recoveryId, { endedAt: 1600, error: "blocked", reportPath: runDir });
+      f.ledger.markRepairStatus(recoveryId, {
+        repairStatus,
+        updatedAt: 1700,
+        summary: "Investigation verified no project defect; original execution remains missing.",
+      });
+      f.store.set(f.queue.id, {
+        ...f.queue,
+        status: "blocked",
+        attempt: 2,
+        summaries: [
+          "Recovery classification: original recovery attempt limit reached; preserved retry budget",
+        ],
+        linkedTaskIds: [f.taskId, recoveryId],
+      });
+      f.ledger.markRepairStatus(f.taskId, { repairStatus: "pending", updatedAt: 1800 });
+
+      await f.reconcile();
+      expect(f.ledger.listAll().find((r) => r.taskId === f.taskId)?.repairStatus).toBe("pending");
+      await f.pass();
+      const owner = f.coordinator.findOpenProjectRecovery("suite");
+      expect(owner).toMatchObject({ attempt: 2, status: "pending" });
+      const count = f.coordinator.list().length;
+      for (let i = 0; i < 3; i++) {
+        await f.reconcile();
+        await f.pass();
+        expect(f.ledger.listAll().find((r) => r.taskId === f.taskId)?.repairStatus).toBe("pending");
+        expect(f.coordinator.findOpenProjectRecovery("suite")?.id).toBe(owner?.id);
+        expect(f.coordinator.list()).toHaveLength(count);
+      }
+      expect(f.ledger.listAll().find((r) => r.taskId === recoveryId)?.repairStatus).toBe(
+        repairStatus,
+      );
+    },
+  );
+
   it.each([
     undefined,
     "Cannot verify live agent identity for managed context reset",
