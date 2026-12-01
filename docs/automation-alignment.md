@@ -70,6 +70,13 @@ Use the smallest durable surface that matches the scope:
 
 ## Alignment Matrix
 
+Protected local-branch cleanup refusals share one warning signature across stale
+worktree paths. Preserve the first warning and hourly suppressed count, with each
+refused path and branch retained in DEBUG diagnostics. This bounds historical
+artifact noise without authorizing any Git operation or deleting protected refs.
+`tests/loop/execution-worktree-logging.test.ts` covers multiple paths, the hourly
+summary, and refusal before Git invocation.
+
 A pending or retry-wait project-recovery aggregate cannot reserve the project
 when every linked original is either classified exhausted from preserved
 cross-queue budgets or has a closed non-blocking ledger outcome, with at least

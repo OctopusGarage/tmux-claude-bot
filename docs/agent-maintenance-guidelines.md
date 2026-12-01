@@ -238,6 +238,8 @@ Unsafe execution-worktree cleanup refusals follow that same contract. Preserve
 the first warning and an hourly suppressed-repeat count across stale paths;
 keep individual repeats at `DEBUG`, and never delete a path that fails the Git
 toplevel safety check merely to silence the warning.
+Protected-branch refusals also share one warning signature across paths; each
+DEBUG record retains the exact refused branch and worktree for investigation.
 
 The shared logger recursively redacts credential-shaped keys and common secret
 forms, bounds messages, stacks, collections, and structured payloads, and adds

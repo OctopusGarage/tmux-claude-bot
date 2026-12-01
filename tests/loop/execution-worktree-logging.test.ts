@@ -27,12 +27,52 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   if (originalStateDir === undefined) delete process.env.TCB_STATE_DIR;
   else process.env.TCB_STATE_DIR = originalStateDir;
   rmSync(stateDir, { recursive: true, force: true });
 });
 
 describe("loop execution worktree cleanup logging", () => {
+  it("bounds protected-branch warnings across stale paths while retaining every refusal", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const { cleanupLoopExecutionWorktree } = await import(
+      "../../src/core/loop/execution-worktree.js"
+    );
+    const runGit = vi.fn((): LoopRunCommandResult => ({ status: 0, stdout: "", stderr: "" }));
+    const refuse = (id: string) =>
+      cleanupLoopExecutionWorktree({
+        worktree: join(stateDir, "loop-worktrees", "hub", id),
+        expectedBranch: `eval/protected/${id}`,
+        runGit,
+      });
+
+    for (let index = 0; index < 20; index += 1) expect(refuse(`run-${index}`)).toBe(false);
+    expect(runGit).not.toHaveBeenCalled();
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    expect(log.debug).toHaveBeenCalledTimes(19);
+    expect(log.debug).toHaveBeenLastCalledWith(
+      "loop refused to remove an unexpected local branch",
+      expect.objectContaining({
+        data: expect.objectContaining({
+          branch: "eval/protected/run-19",
+          worktree: join(stateDir, "loop-worktrees", "hub", "run-19"),
+          coalesced: true,
+        }),
+      }),
+    );
+
+    vi.advanceTimersByTime(60 * 60_000);
+    expect(refuse("next-hour")).toBe(false);
+    expect(log.warn).toHaveBeenCalledTimes(2);
+    expect(log.warn).toHaveBeenLastCalledWith(
+      "loop refused to remove an unexpected local branch",
+      expect.objectContaining({ data: expect.objectContaining({ repeatedSinceLastWarning: 19 }) }),
+    );
+    expect(runGit).not.toHaveBeenCalled();
+  });
+
   it("coalesces repeated non-worktree cleanup refusals", async () => {
     const { cleanupLoopExecutionWorktree } = await import(
       "../../src/core/loop/execution-worktree.js"
