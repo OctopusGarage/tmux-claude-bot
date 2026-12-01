@@ -120,3 +120,34 @@ test("minimatch upgrade preserves Stryker and ESLint matching APIs", async () =>
   assert.equal(await eslint.isPathIgnored(join(root, "src/index.ts")), false);
   assert.equal(await eslint.isPathIgnored(join(root, "node_modules/example/index.js")), true);
 });
+
+test("cross-spawn consumers resolve the patched release and preserve literal arguments", async () => {
+  const root = resolve(import.meta.dirname, "..");
+  const strykerRequire = createRequire(realpathSync(join(root, "node_modules/@stryker-mutator/core/package.json")));
+  const consumers = [
+    createRequire(realpathSync(join(root, "node_modules/@modelcontextprotocol/sdk/package.json"))),
+    createRequire(realpathSync(join(root, "node_modules/eslint/package.json"))),
+    createRequire(strykerRequire.resolve("execa")),
+  ];
+  const args = ["space separated", "quotes\" and & metacharacters", "Unicode: 世界"];
+  for (const consumer of consumers) {
+    assert.match(consumer("cross-spawn/package.json").version, /^7\.[1-9]\d*\.\d+$/);
+    const spawn = consumer("cross-spawn");
+    const commandArgs = ["-e", "process.stdout.write(JSON.stringify(process.argv.slice(1)))", "--", ...args];
+    const sync = spawn.sync(process.execPath, commandArgs, { encoding: "utf8", timeout: 5000 });
+    assert.equal(sync.status, 0, sync.stderr);
+    assert.deepEqual(JSON.parse(sync.stdout), args);
+    const output = await new Promise((resolveOutput, reject) => {
+      const child = spawn(process.execPath, commandArgs, { timeout: 5000 });
+      let stdout = "";
+      child.stdout.setEncoding("utf8");
+      child.stdout.on("data", (chunk) => { stdout += chunk; });
+      child.on("error", reject);
+      child.on("close", (code) => {
+        if (code === 0) resolveOutput(stdout);
+        else reject(new Error(`cross-spawn exited with ${code}`));
+      });
+    });
+    assert.deepEqual(JSON.parse(output), args);
+  }
+});

@@ -21,6 +21,7 @@ import { parseLoopConfigYaml } from "../../src/core/loop/config.js";
 import {
   hasLoopExecutionQuarantine,
   listLoopExecutionQuarantines,
+  quarantineLoopExecution,
 } from "../../src/core/loop/execution-quarantine.js";
 import { executeRalphTask, readRalphTaskEvidence } from "../../src/core/loop/ralph-task.js";
 import { runSupervisedSystemGateOutcome } from "../../src/core/loop/service.js";
@@ -28,6 +29,7 @@ import { runLoopSupervisedProjectAsync } from "../../src/core/loop/supervised-ru
 import { buildLoopWorkOrder } from "../../src/core/loop/work-order.js";
 
 const fixtureRoots: string[] = [];
+const originalStateDir = process.env.TCB_STATE_DIR;
 function fixtureProcessIdentity(pid: number, root: string): string | null {
   if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return null;
   try {
@@ -42,6 +44,8 @@ function fixtureProcessIdentity(pid: number, root: string): string | null {
 }
 
 afterEach(async () => {
+  if (originalStateDir === undefined) delete process.env.TCB_STATE_DIR;
+  else process.env.TCB_STATE_DIR = originalStateDir;
   for (const root of fixtureRoots.splice(0)) {
     const pids = ["detached.pid", "hang-ready.pid", "cancel-ready.pid", "root.pid"].flatMap(
       (name) =>
@@ -74,6 +78,7 @@ function fixture(
 ) {
   const dir = mkdtempSync(join(tmpdir(), "tcb-ralph-"));
   fixtureRoots.push(dir);
+  process.env.TCB_STATE_DIR = join(dir, "state");
   const repo = join(dir, "repo with spaces");
   execFileSync("git", ["init", repo]);
   execFileSync("git", [
@@ -832,6 +837,30 @@ describe("security receipt rejection", () => {
 });
 
 describe("caller maintenance policy", () => {
+  it("does not inherit another fixture's retained quarantine when rejecting conflicting parameters", async () => {
+    const previous = fixture();
+    quarantineLoopExecution(previous.workOrder, "Retained fixture ownership evidence");
+    const previousState = process.env.TCB_STATE_DIR;
+    if (previousState === undefined) throw new Error("missing fixture state");
+    const quarantine = join(
+      previousState,
+      "loop-execution-quarantines",
+      `${createHash("sha256").update(previous.workOrder.id).digest("hex")}.json`,
+    );
+    const f = fixture("completed", "bug-fix");
+    if (f.workOrder.task?.kind !== "bug-fix") throw new Error("missing task");
+    f.workOrder.task.implementation = { kind: "ralphworks", params: { mode: "reported" } };
+    await expect(
+      executeRalphTask(
+        { workOrder: f.workOrder, timeoutMs: 5000, signal: new AbortController().signal },
+        f.cli,
+      ),
+    ).rejects.toThrow("conflicts");
+    expect(existsSync(join(f.dir, "args.json"))).toBe(false);
+    expect(hasLoopExecutionQuarantine(f.workOrder.id)).toBe(false);
+    expect(existsSync(quarantine)).toBe(true);
+  });
+
   it.each(
     (["architecture", "bug-fix", "test-coverage", "security-maintenance"] as const).flatMap(
       (kind) => [false, true].map((planning) => ({ kind, planning })),
