@@ -192,7 +192,7 @@ function cleanupLoopExecutionWorktreeWithRegistrations(
   }
   if (input.expectedBranch !== undefined && !isBotOwnedLoopBranch(input.expectedBranch)) {
     logCleanupRefusal(
-      `branch:${worktree}:${input.expectedBranch}`,
+      "unexpected-local-branch",
       "loop refused to remove an unexpected local branch",
       { data: { worktree, branch: input.expectedBranch } },
     );

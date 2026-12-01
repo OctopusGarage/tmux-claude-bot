@@ -238,6 +238,8 @@ Unsafe execution-worktree cleanup refusals follow that same contract. Preserve
 the first warning and an hourly suppressed-repeat count across stale paths;
 keep individual repeats at `DEBUG`, and never delete a path that fails the Git
 toplevel safety check merely to silence the warning.
+Protected-branch refusals also share one warning signature across paths; each
+DEBUG record retains the exact refused branch and worktree for investigation.
 
 The shared logger recursively redacts credential-shaped keys and common secret
 forms, bounds messages, stacks, collections, and structured payloads, and adds
@@ -531,6 +533,16 @@ Coverage work should improve meaningful behavior coverage. Do not add low-value
 tests just to move a percentage. If a project cannot reasonably reach the
 configured threshold in one round, record the evidence, useful tests added,
 remaining gaps, and next target area.
+
+The minimatch dependency guard exercises the actual Stryker and ESLint consumer
+paths with both single-row and brace-expanded wildcard patterns. It counts joined
+path parts to catch quadratic compilation without a host-sensitive time limit.
+Keep the existing matching API checks and registry audit threshold intact when
+updating the pinned overrides.
+Literal filename escaping and bounded automatic WebSocket pong backlogs have
+separate actual-consumer regressions. The WebSocket fixture uses an in-memory
+transport that withholds write callbacks; it does not flood a network or allocate
+an unbounded backlog. Keep Lark and Ink on the patched ws resolution.
 
 Loop Engineering assessment findings must declare every path the active agent is
 allowed to change in `affectedFiles`, including architecture guard directories,

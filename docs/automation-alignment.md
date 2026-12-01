@@ -70,6 +70,13 @@ Use the smallest durable surface that matches the scope:
 
 ## Alignment Matrix
 
+Protected local-branch cleanup refusals share one warning signature across stale
+worktree paths. Preserve the first warning and hourly suppressed count, with each
+refused path and branch retained in DEBUG diagnostics. This bounds historical
+artifact noise without authorizing any Git operation or deleting protected refs.
+`tests/loop/execution-worktree-logging.test.ts` covers multiple paths, the hourly
+summary, and refusal before Git invocation.
+
 A pending or retry-wait project-recovery aggregate cannot reserve the project
 when every linked original is either classified exhausted from preserved
 cross-queue budgets or has a closed non-blocking ledger outcome, with at least
@@ -2021,6 +2028,15 @@ queue churn. `tests/tasks/project-recovery-original-closure.test.ts` covers this
 resolved-diagnostic boundary and stable repeated passes.
 
 ### Dependency audit delivery
+
+The existing minimatch overrides use the patched 11.0.8 release for Stryker,
+ESLint, config-array and typescript-estree. The dependency regression counts
+joined path parts during single-row and brace-expanded wildcard compilation
+through those actual consumers, rather than relying on host-sensitive timing.
+Escaped leading `!` and `#` file names must retain literal matching. Lark and Ink
+resolve patched ws 8.23.1; a bounded in-memory transport regression verifies that
+pending automatic pongs terminate the connection at the configured limit.
+Existing matching API checks and the unchanged registry severity gate still apply.
 
 The dependency security gate checks cross-spawn through its actual MCP SDK,
 ESLint and Stryker/execa consumers. All consumers must resolve the patched 7.x
