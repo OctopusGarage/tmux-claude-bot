@@ -4,6 +4,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, sym
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
+import { Duplex } from "node:stream";
 import test from "node:test";
 import { assessAudit, verifyPicomatch } from "./audit-dependencies.mjs";
 
@@ -119,6 +120,79 @@ test("minimatch upgrade preserves Stryker and ESLint matching APIs", async () =>
   const eslint = new ESLint({ cwd: root });
   assert.equal(await eslint.isPathIgnored(join(root, "src/index.ts")), false);
   assert.equal(await eslint.isPathIgnored(join(root, "node_modules/example/index.js")), true);
+});
+
+test("minimatch consumers bound wildcard-row compilation work", () => {
+  const root = resolve(import.meta.dirname, "..");
+  const eslintRequire = createRequire(realpathSync(join(root, "node_modules/eslint/package.json")));
+  const tsRequire = createRequire(realpathSync(join(root, "node_modules/typescript-eslint/package.json")));
+  const consumers = [
+    createRequire(realpathSync(join(root, "node_modules/@stryker-mutator/core/package.json"))),
+    eslintRequire,
+    createRequire(eslintRequire.resolve("@eslint/config-array")),
+    createRequire(tsRequire.resolve("@typescript-eslint/typescript-estree")),
+  ];
+  const parts = 1000;
+  const cases = [
+    { pattern: Array(parts).fill("*").join("/"), path: Array(parts).fill("file").join("/"), rows: 1 },
+    { pattern: `{src,tests}/${Array(parts - 1).fill("*").join("/")}`, path: `src/${Array(parts - 1).fill("file").join("/")}`, rows: 2 },
+  ];
+  for (const consumer of consumers) {
+    const { Minimatch } = consumer("minimatch");
+    for (const sample of cases) {
+      const originalJoin = Array.prototype.join;
+      let joinedParts = 0;
+      let matcher;
+      try {
+        // Count work, not elapsed time: a pressured host must not make this flaky.
+        Array.prototype.join = function (separator) {
+          if (separator === "/") joinedParts += this.length;
+          return originalJoin.call(this, separator);
+        };
+        matcher = new Minimatch(sample.pattern);
+      } finally {
+        Array.prototype.join = originalJoin;
+      }
+      assert.ok(joinedParts <= 20 * parts * sample.rows, `quadratic wildcard compilation: ${joinedParts} joined parts`);
+      assert.equal(matcher.set.length, sample.rows);
+      assert.equal(matcher.match(sample.path), true);
+      assert.equal(matcher.match("file"), false);
+    }
+  }
+});
+
+test("minimatch escaped file names do not widen or erase matches", () => {
+  const root = resolve(import.meta.dirname, "..");
+  const consumer = createRequire(realpathSync(join(root, "node_modules/@stryker-mutator/core/package.json")));
+  const { escape, minimatch } = consumer("minimatch");
+  for (const literal of ["!secret.txt", "#notes.md"]) {
+    const pattern = escape(literal);
+    assert.equal(minimatch(literal, pattern), true);
+    assert.equal(minimatch("unrelated.txt", pattern), false);
+  }
+});
+
+test("Lark and Ink websocket consumers terminate bounded automatic pong backlogs", () => {
+  const root = resolve(import.meta.dirname, "..");
+  for (const name of ["@larksuiteoapi/node-sdk", "ink"]) {
+    const consumer = createRequire(realpathSync(join(root, "node_modules", name, "package.json")));
+    const WebSocket = consumer("ws");
+    // Withhold transport write callbacks to model a peer that stops reading.
+    const socket = new Duplex({ read() {}, write() {} });
+    const ws = new WebSocket(null, undefined, { autoPong: true, maxPendingAutoPongs: 2 });
+    ws.on("error", () => {});
+    try {
+      ws.setSocket(socket, Buffer.alloc(0), { allowSynchronousEvents: true });
+      const ping = Buffer.from([0x89, 0x80, 0, 0, 0, 0]);
+      socket.emit("data", ping);
+      socket.emit("data", ping);
+      assert.equal(socket.destroyed, false);
+      socket.emit("data", ping);
+      assert.equal(socket.destroyed, true, `${name} retained an unbounded automatic pong backlog`);
+    } finally {
+      socket.destroy();
+    }
+  }
 });
 
 test("cross-spawn consumers resolve the patched release and preserve literal arguments", async () => {

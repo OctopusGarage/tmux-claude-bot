@@ -2029,6 +2029,15 @@ resolved-diagnostic boundary and stable repeated passes.
 
 ### Dependency audit delivery
 
+The existing minimatch overrides use the patched 11.0.8 release for Stryker,
+ESLint, config-array and typescript-estree. The dependency regression counts
+joined path parts during single-row and brace-expanded wildcard compilation
+through those actual consumers, rather than relying on host-sensitive timing.
+Escaped leading `!` and `#` file names must retain literal matching. Lark and Ink
+resolve patched ws 8.23.1; a bounded in-memory transport regression verifies that
+pending automatic pongs terminate the connection at the configured limit.
+Existing matching API checks and the unchanged registry severity gate still apply.
+
 The dependency security gate checks cross-spawn through its actual MCP SDK,
 ESLint and Stryker/execa consumers. All consumers must resolve the patched 7.x
 release and preserve literal arguments through both synchronous and asynchronous

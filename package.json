@@ -20,11 +20,11 @@
       "@hono/node-server": "2.1.6",
       "fast-uri": "3.1.9",
       "qs": "6.16.1",
-      "@stryker-mutator/core>minimatch": "11.0.1",
-      "eslint>minimatch": "11.0.1",
+      "@stryker-mutator/core>minimatch": "11.0.8",
+      "eslint>minimatch": "11.0.8",
       "tsup>esbuild": "0.28.1",
-      "@eslint/config-array>minimatch": "11.0.1",
-      "@typescript-eslint/typescript-estree>minimatch": "11.0.1"
+      "@eslint/config-array>minimatch": "11.0.8",
+      "@typescript-eslint/typescript-estree>minimatch": "11.0.8"
     },
     "onlyBuiltDependencies": [
       "esbuild",
