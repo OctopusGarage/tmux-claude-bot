@@ -37,27 +37,23 @@ afterEach(() => {
 describe("bounded synchronous gate commands", () => {
   it("stops the shell and its ordinary children before their late writes", async () => {
     const cwd = fixture();
-    const child = join(cwd, "child.cjs");
-    const parent = join(cwd, "parent.cjs");
+    const child = join(cwd, "child.sh");
     const marker = join(cwd, "late-marker");
     const ready = join(cwd, "child-started");
     writeFileSync(
       child,
-      `require('node:fs').writeFileSync(${JSON.stringify(ready)}, 'ready'); setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'late'), 1200);`,
-    );
-    writeFileSync(
-      parent,
-      `require('node:child_process').spawn(process.execPath, [${JSON.stringify(child)}], {stdio: 'inherit'}); setTimeout(() => {}, 2000);`,
+      `printf ready > ${quote(ready)}\nsleep 3\nprintf late > ${quote(marker)}\n`,
     );
     const startedAt = Date.now();
-    const result = run(cwd, `${quote(process.execPath)} ${quote(parent)}`, 500);
+    // Avoid spending the process-group test's launch budget on two Node boots.
+    const result = run(cwd, `sh ${quote(child)} & wait`, 2000);
     expect(result.status).toBe(124);
     expect(result.stderr).toContain("timed out");
-    expect(Date.now() - startedAt).toBeLessThan(1600);
+    expect(Date.now() - startedAt).toBeLessThan(3500);
     expect(existsSync(ready)).toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, 1400));
+    await new Promise((resolve) => setTimeout(resolve, 3400));
     expect(existsSync(marker)).toBe(false);
-  });
+  }, 12_000);
 
   it("preserves exact JSON output, stderr, cwd, environment and shell quoting", () => {
     const cwd = fixture();

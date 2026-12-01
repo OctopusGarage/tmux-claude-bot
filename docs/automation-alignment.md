@@ -2019,3 +2019,24 @@ external/uncertain-execution boundaries remain binding. Repeated reconciliation
 must retain one pending owner through admission deferrals, without replacement
 queue churn. `tests/tasks/project-recovery-original-closure.test.ts` covers this
 resolved-diagnostic boundary and stable repeated passes.
+
+### Dependency audit delivery
+
+The dependency security gate checks cross-spawn through its actual MCP SDK,
+ESLint and Stryker/execa consumers. All consumers must resolve the patched 7.x
+release and preserve literal arguments through both synchronous and asynchronous
+spawning. The lockfile upgrade is subject to the normal complete local and CI
+gates; a prior unpublished repair is not delivery evidence. Portable argument
+checks do not claim to reproduce the Windows batch-file vulnerability on macOS.
+
+External execution fixtures isolate durable state as well as repository paths.
+A retained quarantine in one fixture cannot contaminate another fixture that
+uses the same synthetic WorkOrder ID. The regression preserves the earlier
+quarantine and verifies that parameter rejection launches nothing; production
+ownership checks, quarantine retention and execution deadlines remain unchanged.
+
+The bounded-command process-group regression uses a shell child with a delayed
+write, retaining an explicit child-started assertion and a late-write check.
+Its fixture budget covers process startup on a pressured host without requiring
+two additional Node runtimes to boot inside 500 ms. Production command deadlines,
+timeout status and descendant termination remain unchanged.
