@@ -2056,3 +2056,33 @@ write, retaining an explicit child-started assertion and a late-write check.
 Its fixture budget covers process startup on a pressured host without requiring
 two additional Node runtimes to boot inside 500 ms. Production command deadlines,
 timeout status and descendant termination remain unchanged.
+
+Dependabot auto-merge preserves patch/minor eligibility, branch refresh and GitHub
+merge gates. Enabling auto-merge retries only recognized transient GraphQL/network
+failures, at most three attempts with five- and ten-second delays; authorization,
+policy and other deterministic errors fail immediately. The workflow shell itself
+is exercised by `tests/dependabot-auto-merge-workflow.test.ts`. Setup normalizes
+an absent Telegram username to `null` at the token-validation boundary, including
+when upstream types widen the field to optional.
+
+Managed Codex identity may accept multiple open rollouts only when bounded header
+reads prove one CLI root and every other rollout is a parent-linked descendant.
+Unreadable, malformed, unrelated, cyclic, mixed-agent, or multiple-root candidates
+remain ambiguous; mtime never selects a managed root. Resolver regressions cover
+these cases.
+
+Managed Codex completion retains the exact submitted root through serial,
+goal-triggered continuations only when start attribution agrees on the child,
+root and completed parent's identities. An active continuation blocks both
+completion and initial readiness; only its matching terminal event settles it.
+The root identity and accumulated final marker remain available for supervisor
+acceptance. Foreign children, inconsistent attribution, unrelated USER records,
+aborts and new roots retain fail-closed behavior. This prevents a completed
+supervisor report from waiting until the WorkOrder deadline merely because the
+agent automatically continued its goal. Regression coverage is in
+`tests/codex-history.test.ts`; no deadline, retry or final-summary gate is relaxed.
+
+The external review-recovery fixture budgets twenty seconds for real Git and
+child-process startup under coverage. Deadline-expiry cases advance the clock
+beyond that same fixture budget and still assert one execution, bounded recovery
+and no late gate or revision. Production deadlines are unchanged.

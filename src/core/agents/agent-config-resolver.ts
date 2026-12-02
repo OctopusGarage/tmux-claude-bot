@@ -4,7 +4,7 @@ import type { AgentApiInfo, AgentKind } from "../../shared/types.js";
 import { createLogger } from "../../shared/utils/logger.js";
 import { isClaudeProcess, matchOpenClaudeTranscript } from "./claude/claude-process.js";
 import { isCodexProcess } from "./codex/codex-process.js";
-import { matchNewestOpenCodexRollout } from "./codex/codex-rollout.js";
+import { matchManagedOpenCodexRoot, matchNewestOpenCodexRollout } from "./codex/codex-rollout.js";
 import { getLastLiveSessionId, recordLiveSessionId } from "./live-session-id.js";
 
 export type { ProcRow } from "../platform/introspector.js";
@@ -300,12 +300,18 @@ export function createConfigResolver(
       const candidates = new Set(
         files.filter((path) => /(?:\/projects\/.*\.jsonl$|\/rollout-.*\.jsonl$)/.test(path)),
       );
-      if (candidates.size > 1) {
+      const managedRoot =
+        candidates.size > 1 && entry.kind === "codex"
+          ? await matchManagedOpenCodexRoot([...candidates])
+          : null;
+      if (candidates.size > 1 && !managedRoot) {
         reportFailure("ambiguous-transcripts");
         return null;
       }
       const transcript =
-        matchOpenClaudeTranscript(files) ?? (await matchNewestOpenCodexRollout(files));
+        managedRoot ??
+        matchOpenClaudeTranscript(files) ??
+        (await matchNewestOpenCodexRollout(files));
       entry.transcript = transcript;
       return {
         kind: entry.kind,

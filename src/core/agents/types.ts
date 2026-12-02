@@ -49,6 +49,10 @@ export type AgentTurnCursor = {
   turn?: {
     id: string;
     rootId: string;
+    /** Latest explicitly parent-linked goal continuation; root identity stays fixed. */
+    continuationId?: string;
+    /** Reserve the completed root's bounded output within the existing output cap. */
+    rootOutputLength?: number;
     matched: boolean;
     status: AgentTurnCompletion["status"];
     output: string;
