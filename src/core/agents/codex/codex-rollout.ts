@@ -166,6 +166,54 @@ export async function matchNewestOpenCodexRollout(
   return newest?.match ?? null;
 }
 
+/** Select a managed CLI root only when every other open rollout is its verified
+ * descendant. Never use mtime to bind managed work to a subagent or another root. */
+export async function matchManagedOpenCodexRoot(openFiles: string[]): Promise<RolloutMatch | null> {
+  const paths = [...new Set(openFiles)];
+  if (paths.length < 2 || paths.length > 64) return null;
+  const nodes = new Map<string, { match: RolloutMatch; parent: string | null }>();
+  let root: RolloutMatch | null = null;
+  for (const path of paths) {
+    const match = matchCodexRolloutPath(path);
+    if (!match?.sessionId) return null;
+    try {
+      const record = JSON.parse(await readFirstLine(path)) as {
+        type?: string;
+        payload?: {
+          id?: string;
+          source?: string | { subagent?: { thread_spawn?: { parent_thread_id?: string } } };
+        };
+      };
+      const meta = record.payload;
+      if (record.type !== "session_meta" || meta?.id !== match.sessionId || nodes.has(meta.id))
+        return null;
+      const source = meta.source;
+      const parent =
+        typeof source === "object" && source !== null
+          ? source.subagent?.thread_spawn?.parent_thread_id
+          : null;
+      if (source === "cli") {
+        if (root) return null;
+        root = match;
+      } else if (typeof parent !== "string" || !parent) return null;
+      nodes.set(meta.id, { match, parent: parent ?? null });
+    } catch {
+      return null;
+    }
+  }
+  if (!root?.sessionId) return null;
+  for (const id of nodes.keys()) {
+    const seen = new Set<string>();
+    let current: string | null = id;
+    while (current !== root.sessionId) {
+      if (!current || seen.has(current)) return null;
+      seen.add(current);
+      current = nodes.get(current)?.parent ?? null;
+    }
+  }
+  return root;
+}
+
 /** Find the newest rollout JSONL under `<configRoot>/sessions/**` whose
  * session_meta.cwd === projectPath, or null. Best-effort; swallows fs errors.
  *

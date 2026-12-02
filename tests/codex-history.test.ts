@@ -334,6 +334,209 @@ describe("managed Codex turn evidence", () => {
     });
   });
 
+  const goalStarted = (id = "goal-1", parent = "root", root = "root", trigger = "goal") =>
+    event("event_msg", {
+      type: "task_started",
+      turn_id: id,
+      root_turn_id: root,
+      turn_attribution: {
+        turn_id: id,
+        root_turn_id: root,
+        parent_turn_id: parent,
+        turn_trigger: trigger,
+      },
+    });
+
+  it("waits for serial goal continuations without losing the submitted root binding", async () => {
+    const { path, cursor } = await fixture();
+    fs.appendFileSync(
+      path,
+      started() +
+        user() +
+        assistant("root marker") +
+        terminal() +
+        goalStarted() +
+        user("Continue goal"),
+    );
+    const active = await readCodexTurnCompletion(path, "live", prompt, sentAt, cursor);
+    expect(active).toMatchObject({
+      status: "running",
+      cursor: { turn: { id: "root", matched: true } },
+    });
+    expect(await readCodexTurnCompletion(path, "live", prompt, Infinity)).toMatchObject({
+      status: "running",
+    });
+    fs.appendFileSync(
+      path,
+      assistant("first continuation") +
+        terminal("goal-1", "root") +
+        goalStarted("goal-2", "goal-1") +
+        user("Continue again") +
+        assistant("last continuation") +
+        terminal("goal-2", "root"),
+    );
+    expect(
+      await readCodexTurnCompletion(path, "live", prompt, sentAt, active.cursor),
+    ).toMatchObject({
+      status: "completed",
+      output: "root marker\nfirst continuation\nlast continuation",
+    });
+    expect(await readCodexTurnCompletion(path, "live", prompt, Infinity)).toMatchObject({
+      status: "pending",
+    });
+  });
+
+  it("recognizes a completed goal chain read in one batch", async () => {
+    const { path, cursor } = await fixture();
+    fs.appendFileSync(
+      path,
+      started() +
+        user() +
+        assistant("root marker") +
+        terminal() +
+        goalStarted() +
+        user("Continue goal") +
+        assistant("goal done") +
+        terminal("goal-1", "root"),
+    );
+    expect(await readCodexTurnCompletion(path, "live", prompt, sentAt, cursor)).toMatchObject({
+      status: "completed",
+      output: "root marker\ngoal done",
+    });
+  });
+
+  it("does not release a goal continuation before its input record arrives", async () => {
+    const { path, cursor } = await fixture();
+    fs.appendFileSync(path, started() + user() + terminal() + goalStarted());
+    const active = await readCodexTurnCompletion(path, "live", prompt, sentAt, cursor);
+    expect(active.status).toBe("running");
+    fs.appendFileSync(path, user("Continue") + assistant() + terminal("goal-1", "root"));
+    expect(
+      await readCodexTurnCompletion(path, "live", prompt, sentAt, active.cursor),
+    ).toMatchObject({ status: "completed" });
+  });
+
+  it("retains bounded root acceptance output when continuation output exceeds the cap", async () => {
+    const { path, cursor } = await fixture();
+    fs.appendFileSync(
+      path,
+      started() +
+        user() +
+        assistant("root acceptance marker") +
+        terminal() +
+        goalStarted() +
+        user("Continue") +
+        assistant("a".repeat(700_000)) +
+        assistant("b".repeat(700_000)) +
+        terminal("goal-1", "root"),
+    );
+    let result = await readCodexTurnCompletion(path, "live", prompt, sentAt, cursor);
+    while (result.cursor?.atEnd === false) {
+      result = await readCodexTurnCompletion(path, "live", prompt, sentAt, result.cursor);
+    }
+    expect(result.status).toBe("completed");
+    expect(result.output.startsWith("root acceptance marker")).toBe(true);
+    expect(result.output.length).toBeLessThanOrEqual(1024 * 1024);
+    expect(result.output.endsWith("b".repeat(100))).toBe(true);
+  });
+
+  it("keeps initial readiness closed for an unlinked child after root completion", async () => {
+    const { path } = await fixture();
+    fs.appendFileSync(
+      path,
+      started() + terminal() + goalStarted("goal-1", "foreign") + terminal("goal-1", "root"),
+    );
+    expect(await readCodexTurnCompletion(path, "live", prompt, Infinity)).toMatchObject({
+      status: "running",
+    });
+  });
+
+  it("cannot use a goal continuation to erase a root abort", async () => {
+    const { path, cursor } = await fixture();
+    fs.appendFileSync(
+      path,
+      started() +
+        user() +
+        terminal("root", "root", "turn_aborted") +
+        goalStarted() +
+        user("Continue") +
+        terminal("goal-1", "root"),
+    );
+    expect(await readCodexTurnCompletion(path, "live", prompt, sentAt, cursor)).toMatchObject({
+      status: "pending",
+      output: "",
+    });
+  });
+
+  it("rejects inconsistent goal attribution", async () => {
+    const { path, cursor } = await fixture();
+    fs.appendFileSync(
+      path,
+      started() +
+        user() +
+        terminal() +
+        event("event_msg", {
+          type: "task_started",
+          turn_id: "goal-1",
+          root_turn_id: "root",
+          turn_attribution: {
+            turn_id: "different",
+            root_turn_id: "root",
+            parent_turn_id: "root",
+            turn_trigger: "goal",
+          },
+        }) +
+        user("Continue") +
+        terminal("goal-1", "root"),
+    );
+    expect(await readCodexTurnCompletion(path, "live", prompt, sentAt, cursor)).toMatchObject({
+      status: "pending",
+      output: "",
+    });
+  });
+
+  it("requires the active goal's terminal identity and preserves aborts", async () => {
+    const { path, cursor } = await fixture();
+    fs.appendFileSync(
+      path,
+      started() +
+        user() +
+        terminal() +
+        goalStarted() +
+        user("Continue") +
+        terminal("foreign", "root") +
+        terminal(),
+    );
+    const active = await readCodexTurnCompletion(path, "live", prompt, sentAt, cursor);
+    expect(active.status).toBe("running");
+    fs.appendFileSync(path, terminal("goal-1", "root", "turn_aborted"));
+    expect(
+      await readCodexTurnCompletion(path, "live", prompt, sentAt, active.cursor),
+    ).toMatchObject({ status: "aborted" });
+  });
+
+  it.each([
+    ["goal-1", "foreign", "root", "goal"],
+    ["goal-1", "root", "foreign", "goal"],
+    ["goal-1", "root", "root", "user"],
+  ])("does not adopt an unlinked continuation %s/%s/%s/%s", async (id, parent, root, trigger) => {
+    const { path, cursor } = await fixture();
+    fs.appendFileSync(
+      path,
+      started() +
+        user() +
+        terminal() +
+        goalStarted(id, parent, root, trigger) +
+        user("Other input") +
+        assistant("foreign result") +
+        terminal(id, root),
+    );
+    expect(await readCodexTurnCompletion(path, "live", prompt, sentAt, cursor)).toMatchObject({
+      status: "pending",
+      output: "",
+    });
+  });
+
   it("rejects changed live session, fork file and missing transcript instead of cwd fallback", async () => {
     const { path, cursor } = await fixture();
     fs.appendFileSync(path, started() + user() + assistant() + terminal());

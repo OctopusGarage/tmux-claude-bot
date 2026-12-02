@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -69,4 +71,53 @@ describe("Dependabot auto-merge workflow", () => {
       ]),
     );
   });
+});
+
+// Execute the workflow's actual shell, with deterministic GitHub and clock stubs.
+describe("Dependabot transient recovery", () => {
+  for (const [scenario, expectedCalls, expectedStatus] of [
+    ["transient", 2, 0],
+    ["exhausted", 3, 1],
+    ["permanent", 1, 1],
+  ] as const) {
+    it(`bounds ${scenario} failures without bypassing merge gates`, () => {
+      const directory = mkdtempSync(join(tmpdir(), "dependabot-retry-"));
+      try {
+        writeFileSync(
+          join(directory, "gh"),
+          `#!/bin/bash
+count=0
+[ ! -f "$CALLS" ] || count=$(cat "$CALLS")
+count=$((count + 1))
+echo "$count" > "$CALLS"
+if [ "$SCENARIO" = transient ] && [ "$count" -gt 1 ]; then exit 0; fi
+if [ "$SCENARIO" = permanent ]; then echo 'GraphQL: Resource not accessible by integration' >&2
+else echo 'GraphQL: Something went wrong while executing your query' >&2; fi
+exit 1
+`,
+          { mode: 0o700 },
+        );
+        writeFileSync(join(directory, "sleep"), "#!/bin/bash\nexit 0\n", { mode: 0o700 });
+        const run = readWorkflow().jobs["auto-merge"].steps.find(
+          (step) => step.name === "Enable auto-merge into dev",
+        )?.run;
+        expect(run).toBeDefined();
+        const result = spawnSync("bash", ["-e", "-c", run ?? "exit 99"], {
+          env: {
+            ...process.env,
+            PATH: `${directory}:${process.env.PATH}`,
+            CALLS: join(directory, "calls"),
+            SCENARIO: scenario,
+            PR_URL: "https://github.com/example/project/pull/1",
+          },
+          encoding: "utf8",
+          timeout: 5000,
+        });
+        expect(result.status).toBe(expectedStatus);
+        expect(readFileSync(join(directory, "calls"), "utf8").trim()).toBe(String(expectedCalls));
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    });
+  }
 });

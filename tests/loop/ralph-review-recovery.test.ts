@@ -22,6 +22,8 @@ import {
 } from "../../src/core/loop/supervised-runner.js";
 import { buildLoopWorkOrder } from "../../src/core/loop/work-order.js";
 
+// Real Git and child-process startup share this budget, including under coverage.
+const FIXTURE_TIMEOUT_MS = 20_000;
 const originalPath = process.env.PATH;
 const originalState = process.env.TCB_STATE_DIR;
 afterEach(() => {
@@ -86,7 +88,7 @@ fs.writeFileSync(arg('--result-file'),JSON.stringify({schemaVersion:1,invocation
           goal: "Review one architecture seam.",
           maxRounds: 1,
           targetScore: 90,
-          runner: { kind: "agent-supervised", timeoutMs: 5000 },
+          runner: { kind: "agent-supervised", timeoutMs: FIXTURE_TIMEOUT_MS },
           assessment: { command: "printf fixture" },
           eval: { command: "printf fixture", minScore: 90 },
           execution: { agent: true, architecture: { kind: "ralphworks" } },
@@ -291,7 +293,7 @@ describe("RalphWorks service review readiness recovery", () => {
     const result = await runLoopSupervisedProjectAsync({
       workOrder,
       supervisorSession: "fixture-supervisor",
-      timeoutMs: 5000,
+      timeoutMs: FIXTURE_TIMEOUT_MS,
       cancelSignal: controller.signal,
       dispatch: async () => {
         dispatches++;
@@ -315,7 +317,7 @@ describe("RalphWorks service review readiness recovery", () => {
       f,
       async () => {
         dispatches++;
-        const expired = Date.now() + 6000;
+        const expired = Date.now() + FIXTURE_TIMEOUT_MS + 1000;
         vi.spyOn(Date, "now").mockReturnValue(expired);
         return { status: 1, stdout: "", stderr: "Codex did not become ready in time" };
       },
@@ -372,7 +374,8 @@ describe("RalphWorks service review readiness recovery", () => {
     let ensures = 0;
     const recover = async () => {
       ensures++;
-      if (ensures === 2) vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6000);
+      if (ensures === 2)
+        vi.spyOn(Date, "now").mockReturnValue(Date.now() + FIXTURE_TIMEOUT_MS + 1000);
       return true;
     };
     const result = await tick(
@@ -400,7 +403,7 @@ describe("RalphWorks service review readiness recovery", () => {
       f,
       async (request) => {
         const response = complete(f, request);
-        vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6000);
+        vi.spyOn(Date, "now").mockReturnValue(Date.now() + FIXTURE_TIMEOUT_MS + 1000);
         return response;
       },
       undefined,
@@ -414,7 +417,7 @@ describe("RalphWorks service review readiness recovery", () => {
     const f = fixture();
     let dispatches = 0;
     const evaluation = vi.fn(() => {
-      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6000);
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + FIXTURE_TIMEOUT_MS + 1000);
       return { status: 0, stdout: '{"passed":true,"score":95}', stderr: "" };
     });
     const result = await tick(
@@ -442,7 +445,7 @@ describe("RalphWorks service review readiness recovery", () => {
       },
       undefined,
       () => {
-        vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6000);
+        vi.spyOn(Date, "now").mockReturnValue(Date.now() + FIXTURE_TIMEOUT_MS + 1000);
         return { status: 1, stdout: '{"passed":false,"score":10}', stderr: "fixture gate timeout" };
       },
     );
@@ -487,7 +490,7 @@ describe("RalphWorks service review readiness recovery", () => {
       recover,
     );
     expect(result.failed).toBe(1);
-    expect(dispatches).toBe(2);
+    expect(dispatches, JSON.stringify(result)).toBe(2);
     expect(recover).toHaveBeenCalledTimes(2);
     expect(readFileSync(f.attempts, "utf8").trim().split("\n")).toHaveLength(1);
   });

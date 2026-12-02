@@ -602,3 +602,27 @@ that an earlier runtime failure was repaired.
 Regression coverage is in `tests/agent-config-resolver.test.ts`,
 `tests/command/context-reset.test.ts` and
 `tests/command/managed-context-reset.test.ts`.
+
+For Dependabot auto-merge failures, distinguish transient GitHub GraphQL/network
+errors from failed required checks. The enable step retries known transients
+three times; exhausted or deterministic failures remain visible and cannot bypass
+CI. A dependency PR exposing a source type mismatch should be repaired on the
+authorized maintenance branch without merging or mutating the dependency branch.
+
+When managed dispatch reports an unavailable transcript while Codex is alive,
+inspect open rollout headers before restarting. In-process reviewers can hold
+descendant rollouts open alongside the CLI root. Managed identity requires one
+verified root with a fully linked descendant graph; never substitute the newest
+file or a cwd scan for ownership evidence.
+
+When a supervisor emits its final marker but the WorkOrder later times out,
+compare the exact live rollout's root completion and goal-continuation events.
+An explicitly parent-linked goal chain remains the same managed ownership;
+wait for its active child to terminate before acceptance. Preserve the root's
+prompt binding and output across that chain. A summary file alone, an unrelated
+child or an idle pane cannot substitute for matching lifecycle evidence.
+
+The external review-recovery fixture budgets twenty seconds for real Git and
+child-process startup under coverage. Deadline-expiry cases advance the clock
+beyond that same fixture budget and still assert one execution, bounded recovery
+and no late gate or revision. Production deadlines are unchanged.

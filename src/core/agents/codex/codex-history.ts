@@ -10,6 +10,33 @@ import {
 import type { AgentTurnCompletion, AgentTurnCursor } from "../types.js";
 import { collectRolloutFiles, findRolloutForProject, rolloutMeta } from "./codex-rollout.js";
 
+type TurnLifecycle = {
+  type?: string;
+  turn_id?: string;
+  root_turn_id?: string;
+  turn_attribution?: {
+    turn_id?: string;
+    root_turn_id?: string;
+    parent_turn_id?: string;
+    turn_trigger?: string;
+  };
+};
+
+function linkedGoalContinuation(payload: TurnLifecycle, root: string, parent: string): boolean {
+  const attribution = payload.turn_attribution;
+  return (
+    typeof payload.turn_id === "string" &&
+    payload.turn_id.length > 0 &&
+    payload.turn_id !== root &&
+    payload.turn_id !== parent &&
+    payload.root_turn_id === root &&
+    attribution?.turn_trigger === "goal" &&
+    attribution.turn_id === payload.turn_id &&
+    attribution.root_turn_id === root &&
+    attribution.parent_turn_id === parent
+  );
+}
+
 /** Managed completion reads only bounded new bytes from the exact live rollout. */
 export async function readCodexTurnCompletion(
   rolloutPath: string,
@@ -53,23 +80,38 @@ export async function readCodexTurnCompletion(
         const content = tail.toString("utf8");
         if (!content.endsWith("\n")) return unavailable;
         let root: string | undefined;
+        let current: string | undefined;
         let terminal = false;
+        let completed = false;
         for (const entry of parseTurnRecords<{
           type?: string;
-          payload?: { type?: string; turn_id?: string; root_turn_id?: string };
+          payload?: TurnLifecycle;
         }>(tailStart ? content.slice(content.indexOf("\n") + 1) : content)) {
           const p = entry.payload;
           if (entry.type !== "event_msg" || !p) continue;
           if (p.type === "task_started" && p.turn_id && p.turn_id === p.root_turn_id) {
             root = p.turn_id;
+            current = root;
             terminal = false;
+            completed = false;
+          } else if (root && p.type === "task_started" && terminal) {
+            // A serial goal continuation is still owned work, even after root completion.
+            current =
+              completed && current && linkedGoalContinuation(p, root, current)
+                ? p.turn_id
+                : undefined;
+            terminal = false;
+            completed = false;
           } else if (
             root &&
-            p.turn_id === root &&
+            current &&
+            p.turn_id === current &&
             p.root_turn_id === root &&
             (p.type === "task_complete" || p.type === "turn_aborted")
-          )
+          ) {
             terminal = true;
+            completed = p.type === "task_complete";
+          }
         }
         if (tailStart && !root) continue;
         return {
@@ -92,11 +134,8 @@ export async function readCodexTurnCompletion(
         for (const entry of parseTurnRecords<{
           type?: string;
           timestamp?: string;
-          payload?: {
-            type?: string;
+          payload?: TurnLifecycle & {
             role?: string;
-            turn_id?: string;
-            root_turn_id?: string;
             content?: Array<{ type?: string; text?: string }>;
           };
         }>(content)) {
@@ -114,6 +153,19 @@ export async function readCodexTurnCompletion(
                 status: "pending",
                 output: "",
               };
+            else if (next.turn?.status === "completed") {
+              if (
+                linkedGoalContinuation(
+                  payload,
+                  next.turn.rootId,
+                  next.turn.continuationId ?? next.turn.id,
+                )
+              ) {
+                next.turn.continuationId = payload.turn_id;
+                next.turn.rootOutputLength ??= next.turn.output.length;
+                next.turn.status = "running";
+              } else delete next.turn;
+            }
           } else if (next.turn && entry.type === "response_item" && payload.type === "message") {
             const text = (Array.isArray(payload.content) ? payload.content : [])
               .filter((item) => item.type === "input_text" || item.type === "output_text")
@@ -137,14 +189,17 @@ export async function readCodexTurnCompletion(
               next.turn.status === "running" &&
               text
             ) {
-              next.turn.output = `${next.turn.output}${next.turn.output ? "\n" : ""}${text}`.slice(
-                -limit,
-              );
+              const rootLength = next.turn.rootOutputLength ?? 0;
+              const remaining = limit - rootLength;
+              const suffix = `${next.turn.output.slice(rootLength)}${next.turn.output ? "\n" : ""}${text}`;
+              next.turn.output =
+                next.turn.output.slice(0, rootLength) +
+                (remaining > 0 ? suffix.slice(-remaining) : "");
             }
           } else if (
             next.turn?.matched &&
             entry.type === "event_msg" &&
-            payload.turn_id === next.turn.id &&
+            payload.turn_id === (next.turn.continuationId ?? next.turn.id) &&
             payload.root_turn_id === next.turn.rootId
           ) {
             if (payload.type === "task_complete") next.turn.status = "completed";

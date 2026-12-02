@@ -47,7 +47,21 @@ jobs:
         if: >-
           steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
           steps.metadata.outputs.update-type == 'version-update:semver-minor'
-        run: gh pr merge --auto --squash "$PR_URL"
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if output=$(gh pr merge --auto --squash "$PR_URL" 2>&1); then
+              printf '%s\n' "$output"
+              exit 0
+            else
+              status=$?
+            fi
+            printf '%s\n' "$output" >&2
+            if [ "$attempt" -eq 3 ] || ! printf '%s\n' "$output" | grep -Eiq 'GraphQL: Something went wrong while executing your query|HTTP 50[234]|connection reset|TLS handshake timeout|unexpected EOF'; then
+              exit "$status"
+            fi
+            sleep "$((attempt * 5))"
+          done
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

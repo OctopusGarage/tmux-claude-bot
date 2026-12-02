@@ -69,7 +69,7 @@ function botFor(token: string, proxy?: string): Bot {
 async function validateToken(token: string, proxy?: string): Promise<string | null> {
   try {
     const me = await botFor(token, proxy).api.getMe();
-    return me.username;
+    return me.username ?? null;
   } catch {
     return null;
   }

@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/shared/utils/logger.js", () => {
@@ -469,5 +472,82 @@ describe("managed fresh transcript identity", () => {
     expect(snapshot).toHaveBeenCalledTimes(2);
     expect(panePid).toHaveBeenCalledTimes(2);
     expect(listOpenFiles).toHaveBeenLastCalledWith(300);
+  });
+});
+
+describe("managed Codex subagent rollout identity", () => {
+  it.each([
+    "linked",
+    "nested",
+    "foreign",
+    "second-root",
+    "malformed",
+    "wrong-id",
+    "cycle",
+    "mixed",
+    "too-many",
+    "unreadable",
+  ])("handles %s open descendants without guessing by mtime", async (scenario) => {
+    const dir = await mkdtemp(join(tmpdir(), "codex-managed-"));
+    try {
+      const sessions = join(dir, "sessions");
+      await mkdir(sessions);
+      const root = "00000000-0000-4000-8000-000000000001";
+      const child = "00000000-0000-4000-8000-000000000002";
+      const grandchild = "00000000-0000-4000-8000-000000000003";
+      const file = (id: string) => join(sessions, `rollout-example-${id}.jsonl`);
+      const header = (id: string, source: unknown) =>
+        `${JSON.stringify({ type: "session_meta", payload: { id, source } })}\n`;
+      const source = (parent: string) => ({
+        subagent: { thread_spawn: { parent_thread_id: parent } },
+      });
+      await writeFile(file(root), header(root, "cli"));
+      await writeFile(
+        file(child),
+        scenario === "malformed"
+          ? "{}\n"
+          : header(
+              scenario === "wrong-id" ? grandchild : child,
+              scenario === "second-root"
+                ? "cli"
+                : source(scenario === "foreign" ? grandchild : scenario === "cycle" ? child : root),
+            ),
+      );
+      const files = [file(child), file(root)];
+      if (scenario === "mixed") files.push(join(dir, "projects", "other.jsonl"));
+      if (scenario === "unreadable") files.push(file("00000000-0000-4000-8000-000000000004"));
+      if (scenario === "too-many")
+        for (let index = 0; index < 65; index++)
+          files.push(file(`10000000-0000-4000-8000-${String(index).padStart(12, "0")}`));
+      if (scenario === "nested") {
+        await writeFile(file(grandchild), header(grandchild, source(child)));
+        files.unshift(file(grandchild));
+      }
+      const resolver = createConfigResolver(
+        fakeProbe({
+          snapshot: async () => [
+            { pid: 100, ppid: 1, command: "zsh" },
+            { pid: 200, ppid: 100, command: "codex" },
+          ],
+          listOpenFiles: async () => files,
+        }),
+        OPTS,
+      );
+      const failure = vi.fn();
+      const identity = await resolver.resolveLiveAgentIdentity?.("s", { onFailure: failure });
+      if (scenario === "linked" || scenario === "nested") {
+        expect(identity).toMatchObject({
+          kind: "codex",
+          agentPid: 200,
+          transcript: { path: file(root), sessionId: root },
+        });
+        expect(failure).not.toHaveBeenCalled();
+      } else {
+        expect(identity).toBeNull();
+        expect(failure).toHaveBeenCalledWith("ambiguous-transcripts");
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
