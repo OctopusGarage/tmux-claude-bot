@@ -2098,3 +2098,15 @@ binding. Ordinary user resets do not emit automation warnings. This evidence
 supports the next investigation; a reason code alone never authorizes replay,
 input clearing, process termination or successful recovery. Regression coverage
 is in `tests/command/context-reset.test.ts`.
+
+### Structured repository review retry recovery
+
+Historical project recovery reads validated repository-review decisions before
+applying incidental draft/conflict keyword heuristics. A matching repository
+WorkOrder and final summary with at least one `retry` and only retry/merged/closed
+decisions permits bounded investigation through normal admission. Malformed,
+foreign-project, manual-review and mixed decisions do not supply this evidence.
+Uncertain execution, authoritative external/manual gates and original retry
+budgets still block replay. No PR approval or merge is inferred from retry.
+Regression coverage: `tests/tasks/project-recovery-service.test.ts` and
+`tests/tasks/project-recovery.test.ts`.

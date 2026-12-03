@@ -20,6 +20,25 @@ describe("project recovery", () => {
   it.each([
     [0, "", "retryable"],
     [3, "", "dead-letter"],
+    [0, "ownership changed", "needs-owner-decision"],
+    [0, '"retry":"manual"', "needs-owner-decision"],
+    [0, "RalphWorks declared failed; no native fallback is allowed", "waiting-external"],
+  ] as const)("keeps structured PR retry bounded (%s, %s)", (attempt, boundary, expected) => {
+    expect(
+      classifyHistoricalFailure({
+        ...base,
+        error: "blocked",
+        summary: "Inspected conflict labels",
+        artifactText: boundary,
+        repositoryReviewRetry: true,
+        attempt,
+      }).classification,
+    ).toBe(expected);
+  });
+
+  it.each([
+    [0, "", "retryable"],
+    [3, "", "dead-letter"],
     [0, '"retry":"manual"', "needs-owner-decision"],
     [0, "ownership changed", "needs-owner-decision"],
     [0, "RalphWorks declared needs_input; no native fallback is allowed", "waiting-external"],

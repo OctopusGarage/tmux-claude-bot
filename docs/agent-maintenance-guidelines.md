@@ -626,3 +626,15 @@ The external review-recovery fixture budgets twenty seconds for real Git and
 child-process startup under coverage. Deadline-expiry cases advance the clock
 beyond that same fixture budget and still assert one execution, bounded recovery
 and no late gate or revision. Production deadlines are unchanged.
+
+### Structured repository review retry recovery
+
+Historical project recovery reads validated repository-review decisions before
+applying incidental draft/conflict keyword heuristics. A matching repository
+WorkOrder and final summary with at least one `retry` and only retry/merged/closed
+decisions permits bounded investigation through normal admission. Malformed,
+foreign-project, manual-review and mixed decisions do not supply this evidence.
+Uncertain execution, authoritative external/manual gates and original retry
+budgets still block replay. No PR approval or merge is inferred from retry.
+Regression coverage: `tests/tasks/project-recovery-service.test.ts` and
+`tests/tasks/project-recovery.test.ts`.
