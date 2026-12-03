@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -15,6 +15,7 @@ import {
 const originalStateDir = process.env.TCB_STATE_DIR;
 
 afterEach(() => {
+  vi.restoreAllMocks();
   if (originalStateDir === undefined) delete process.env.TCB_STATE_DIR;
   else process.env.TCB_STATE_DIR = originalStateDir;
 });
@@ -72,7 +73,8 @@ describe("project recovery service", () => {
   ] as const)(
     "validates structured PR retry identity and decisions (%s, %s)",
     async (projectId, outcome, retryable) => {
-      const stateDir = join(tmpdir(), `project-recovery-pr-retry-${Date.now()}`);
+      vi.spyOn(Date, "now").mockReturnValue(1000);
+      const stateDir = await mkdtemp(join(tmpdir(), "project-recovery-pr-retry-"));
       process.env.TCB_STATE_DIR = stateDir;
       const reportPath = join(stateDir, "review");
       await mkdir(reportPath, { recursive: true });

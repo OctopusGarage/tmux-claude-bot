@@ -114,6 +114,9 @@ Before pushing or claiming CI readiness, run `pnpm verify:local`. The
 pre-push hook runs this command too. If a remote CI failure exposes a category
 not covered locally, update `scripts/verify-local.sh`, the hook, or this file so
 future agents see the same failure before push.
+Parameterized filesystem fixtures must use unique temporary directories, not
+`Date.now()` names. Freeze the clock in collision regressions so fast CI runners
+and local verification exercise the same isolation boundary.
 
 ## Documentation And Comment Language
 
