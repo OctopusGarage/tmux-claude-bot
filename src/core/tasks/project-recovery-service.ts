@@ -405,6 +405,11 @@ export async function runProjectRecoveryPass(input: {
           record.reportPath !== undefined &&
           readRecoveryArtifact(record.reportPath).repositoryReviewRetry === true,
       ),
+      dashboardValidationRetry: records.every(
+        (record) =>
+          record.reportPath !== undefined &&
+          readRecoveryArtifact(record.reportPath).dashboardValidationRetry === true,
+      ),
       attempt: 0,
     });
     const dispatched = await input.dispatch({
@@ -549,6 +554,44 @@ export async function reconcileProjectRecoveryArtifacts(input: {
   ) => void;
 }): Promise<ProjectRecoveryArtifactReconciliationResult> {
   const result: ProjectRecoveryArtifactReconciliationResult = { checked: 0, fixed: 0, blocked: 0 };
+  // Reconsider only the legacy automatic closure before queue terminalization.
+  // This observation spends no attempt and cannot detach an existing owner.
+  input = {
+    ...input,
+    records: input.records.map((record) => {
+      if (
+        record.repairStatus !== "not-reproducible" ||
+        record.summary !==
+          "Closed from the authoritative accepted recovery summary; recovery verified the original blocker but no project repair was applicable." ||
+        !["loop-engineering", "autopilot-delegate"].includes(record.source) ||
+        !["failed", "missing", "running-timeout"].includes(record.status) ||
+        record.reportPath === undefined ||
+        readRecoveryArtifact(record.reportPath).dashboardValidationRetry !== true
+      )
+        return record;
+      const linked = input.coordinator
+        .list()
+        .filter((queue) => queue.linkedTaskIds.includes(record.taskId));
+      if (
+        linked.some(
+          (queue) =>
+            queue.source !== "project-recovery" ||
+            !["pending", "retry-wait"].includes(queue.status) ||
+            queue.attempt >= REPAIR_MAX_ATTEMPTS ||
+            queue.workOrderId !== undefined ||
+            queue.leaseId !== undefined ||
+            queue.leaseExpiresAt !== undefined,
+        )
+      )
+        return record;
+      input.updateRepairStatus(
+        record.taskId,
+        "pending",
+        "Reconsidering dashboard validation timeout before execution; original retry budget preserved.",
+      );
+      return { ...record, repairStatus: "pending" as const };
+    }),
+  };
   const originalRegistry = readLoopSupervisorWorkOrderRegistry(input.now);
   const byTaskId = new Map(input.records.map((record) => [record.taskId, record]));
   const terminalClosureRunIds = terminalProjectRecoveryRunIds(input.coordinator);
@@ -844,6 +887,8 @@ export async function reconcileProjectRecoveryArtifacts(input: {
       record.reportPath === undefined
     )
       continue;
+    const dashboardRetry =
+      readRecoveryArtifact(record.reportPath).dashboardValidationRetry === true;
     if (isCoveredByTerminalProjectRecovery(record, terminalClosureRunIds)) {
       if (closedTaskIds.has(record.taskId)) continue;
       input.updateRepairStatus(
@@ -864,6 +909,21 @@ export async function reconcileProjectRecoveryArtifacts(input: {
       .list()
       .find((queued) => queued.linkedTaskIds.includes(record.taskId));
     if (queueRecord?.source === "system-self-heal") continue;
+    if (
+      dashboardRetry &&
+      (queueRecord === undefined ||
+        (["pending", "retry-wait"].includes(queueRecord.status) &&
+          queueRecord.workOrderId === undefined &&
+          queueRecord.leaseId === undefined &&
+          queueRecord.leaseExpiresAt === undefined))
+    ) {
+      input.updateRepairStatus(
+        record.taskId,
+        (queueRecord?.attempt ?? 0) >= REPAIR_MAX_ATTEMPTS ? "blocked" : "pending",
+        "Dashboard validation timed out before execution; preserve the original recovery budget and admission.",
+      );
+      continue;
+    }
     if (
       queueRecord !== undefined &&
       isRepairTerminal(queueRecord.status) &&
@@ -1308,7 +1368,45 @@ function hasRetryableProjectRecoveryEvidence(
   ]
     .map((value) => (value === undefined ? "" : JSON.stringify(value)))
     .join(" ");
-  return isRetryableSourceGitStateEvidence(evidence) || hasPreciseBotRetryableEvidence(evidence);
+  return (
+    isRetryableSourceGitStateEvidence(evidence) ||
+    hasPreciseBotRetryableEvidence(evidence) ||
+    hasDashboardValidationTimeout(summary, systemGate)
+  );
+}
+
+function hasDashboardValidationTimeout(
+  summary: Record<string, unknown>,
+  gate: Record<string, unknown> | undefined,
+): boolean {
+  if (
+    summary.status !== "blocked" ||
+    summary.finalVerification !== "not-run" ||
+    !Array.isArray(summary.commits) ||
+    summary.commits.length !== 0 ||
+    gate?.accepted !== true ||
+    gate.resultStatus !== "blocked" ||
+    gate.projectId !== summary.projectId ||
+    hasAuthoritativeRetryConflict(gate) ||
+    hasUnsafeRecoveryEvidence(JSON.stringify(summary)) ||
+    !isDeepStrictEqual(gate.supervisorReviewGate, summary.reviewGate)
+  )
+    return false;
+  const review = summary.reviewGate as Record<string, unknown> | undefined;
+  return (
+    review?.decision === "block" &&
+    Array.isArray(review.deterministicGates) &&
+    review.deterministicGates.some(
+      (check) =>
+        check !== null &&
+        typeof check === "object" &&
+        check.result === "failed" &&
+        typeof check.command === "string" &&
+        /\btcb dashboard\b/.test(check.command) &&
+        typeof check.evidence === "string" &&
+        /\bspawnSync\b[^\n]*\bETIMEDOUT\b/.test(check.evidence),
+    )
+  );
 }
 
 function hasAuthoritativeRetryConflict(systemGate: Record<string, unknown> | undefined): boolean {
@@ -1374,12 +1472,14 @@ function readRecoveryArtifact(reportPath: string): {
   artifactText?: string;
   targetIds: string[];
   repositoryReviewRetry?: boolean;
+  dashboardValidationRetry?: boolean;
 } {
   const basePath =
     reportPath.endsWith(".md") || reportPath.endsWith(".json") ? dirname(reportPath) : reportPath;
   const workOrderPath = join(basePath, "work-order.json");
   const targetIds: string[] = [];
   let repositoryReviewRetry = false;
+  let dashboardValidationRetry = false;
   try {
     const workOrder = JSON.parse(readFileSync(workOrderPath, "utf8"));
     for (const id of [workOrder.projectId, workOrder.workspace?.id]) {
@@ -1389,6 +1489,14 @@ function readRecoveryArtifact(reportPath: string): {
     for (const text of [workOrder.task?.requirement, workOrder.goal]) {
       if (typeof text === "string") targetIds.push(...extractExplicitTargetIds(text));
     }
+    const summary = readJson(join(basePath, "supervisor-final-summary.json"));
+    const gate = readJson(join(basePath, "system-gate.json"));
+    dashboardValidationRetry =
+      summary !== undefined &&
+      summary.projectId === workOrder.projectId &&
+      workOrder.id === basename(basePath) &&
+      gate?.workOrderId === workOrder.id &&
+      hasDashboardValidationTimeout(summary, gate);
     if (workOrder.task?.kind === "repository-pull-request-review") {
       const parsed = parseSupervisorFinalSummaryJson(
         workOrder,
@@ -1427,6 +1535,7 @@ function readRecoveryArtifact(reportPath: string): {
   return {
     targetIds,
     ...(repositoryReviewRetry ? { repositoryReviewRetry: true } : {}),
+    ...(dashboardValidationRetry ? { dashboardValidationRetry: true } : {}),
     ...(evidence.length === 0 ? {} : { artifactText: evidence.join("\n").slice(0, 32_000) }),
   };
 }

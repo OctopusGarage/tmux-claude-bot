@@ -19,6 +19,7 @@ export type HistoricalRecoveryInput = {
   artifactText?: string;
   targetIds?: string[];
   repositoryReviewRetry?: boolean;
+  dashboardValidationRetry?: boolean;
   attempt: number;
   laterSuccess?: boolean;
 };
@@ -176,7 +177,7 @@ export function classifyHistoricalFailure(
       reason: "source worktree branch state is retryable automation repair work",
     };
   }
-  if (input.repositoryReviewRetry === true) {
+  if (input.repositoryReviewRetry === true || input.dashboardValidationRetry === true) {
     return input.attempt >= MAX_RECOVERY_ATTEMPTS
       ? {
           classification: "dead-letter",
@@ -184,7 +185,10 @@ export function classifyHistoricalFailure(
         }
       : {
           classification: "retryable",
-          reason: "validated repository review decisions require bounded automatic retry",
+          reason:
+            input.dashboardValidationRetry === true
+              ? "validated dashboard timeout requires bounded pre-execution recovery"
+              : "validated repository review decisions require bounded automatic retry",
         };
   }
   if (/(draft|conflict|conflicting|design decision|fingerprint|token-redaction)/.test(evidence)) {
