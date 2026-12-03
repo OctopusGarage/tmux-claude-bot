@@ -629,6 +629,16 @@ and no late gate or revision. Production deadlines are unchanged.
 
 ### Structured repository review retry recovery
 
+A failed pre-execution dashboard check is not proof that no project repair
+applies. Recovery recognizes structured failed `tcb dashboard` checks carrying
+`spawnSync ... ETIMEDOUT` only with no commits, verification not run and a
+matching accepted blocked gate/review. Legacy automatic `not-reproducible`
+closures with that evidence may reopen before queue reconciliation when all
+linked queues are unowned pending/retry-wait records below their original
+attempt ceiling. Observation never spends an attempt or changes backoff. Normal
+project admission still controls dispatch; do not clear input, restart sessions
+or edit live queue files to force recovery.
+
 Historical project recovery reads validated repository-review decisions before
 applying incidental draft/conflict keyword heuristics. A matching repository
 WorkOrder and final summary with at least one `retry` and only retry/merged/closed

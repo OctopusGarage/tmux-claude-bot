@@ -70,6 +70,15 @@ Use the smallest durable surface that matches the scope:
 
 ## Alignment Matrix
 
+Failed deterministic `tcb dashboard` validation with `spawnSync ... ETIMEDOUT`
+remains eligible for bounded recovery when final verification never ran and no
+commits were made. The accepted blocked gate must match the WorkOrder, project
+and review snapshot. Reconsider an earlier automatic no-repair closure before
+terminalizing its unowned pending queue; preserve original attempts, backoff and
+normal admission. Manual/external gates, uncertain ownership and live or terminal
+queue owners remain authoritative. `tests/tasks/project-recovery-dashboard.test.ts`
+covers this boundary; a timeout never establishes successful execution.
+
 Protected local-branch cleanup refusals share one warning signature across stale
 worktree paths. Preserve the first warning and hourly suppressed count, with each
 refused path and branch retained in DEBUG diagnostics. This bounds historical
