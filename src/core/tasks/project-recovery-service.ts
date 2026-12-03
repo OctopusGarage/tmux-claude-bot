@@ -1,7 +1,10 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { parseSupervisorReviewGate } from "../loop/final-summary-contract.js";
+import {
+  parseSupervisorFinalSummaryJson,
+  parseSupervisorReviewGate,
+} from "../loop/final-summary-contract.js";
 import {
   readLoopSupervisorWorkOrderRegistry,
   type UnfinishedLoopSupervisorWorkOrder,
@@ -397,6 +400,11 @@ export async function runProjectRecoveryPass(input: {
       ...(records[0]?.error === undefined ? {} : { error: records[0].error }),
       summary: evidence.join(" "),
       artifactText: evidence.join(" "),
+      repositoryReviewRetry: records.every(
+        (record) =>
+          record.reportPath !== undefined &&
+          readRecoveryArtifact(record.reportPath).repositoryReviewRetry === true,
+      ),
       attempt: 0,
     });
     const dispatched = await input.dispatch({
@@ -1362,11 +1370,16 @@ function hasPreciseBotRetryableEvidence(evidence: string): boolean {
   );
 }
 
-function readRecoveryArtifact(reportPath: string): { artifactText?: string; targetIds: string[] } {
+function readRecoveryArtifact(reportPath: string): {
+  artifactText?: string;
+  targetIds: string[];
+  repositoryReviewRetry?: boolean;
+} {
   const basePath =
     reportPath.endsWith(".md") || reportPath.endsWith(".json") ? dirname(reportPath) : reportPath;
   const workOrderPath = join(basePath, "work-order.json");
   const targetIds: string[] = [];
+  let repositoryReviewRetry = false;
   try {
     const workOrder = JSON.parse(readFileSync(workOrderPath, "utf8"));
     for (const id of [workOrder.projectId, workOrder.workspace?.id]) {
@@ -1375,6 +1388,18 @@ function readRecoveryArtifact(reportPath: string): { artifactText?: string; targ
     // Legacy recovery prompts carry explicit routing labels, not diagnostic evidence.
     for (const text of [workOrder.task?.requirement, workOrder.goal]) {
       if (typeof text === "string") targetIds.push(...extractExplicitTargetIds(text));
+    }
+    if (workOrder.task?.kind === "repository-pull-request-review") {
+      const parsed = parseSupervisorFinalSummaryJson(
+        workOrder,
+        readFileSync(join(basePath, "supervisor-final-summary.json"), "utf8"),
+      );
+      if (parsed.ok && parsed.summary.projectId === workOrder.projectId) {
+        const decisions = parsed.summary.pullRequestDecisions ?? [];
+        repositoryReviewRetry =
+          decisions.some((decision) => decision.outcome === "retry") &&
+          decisions.every((decision) => ["retry", "merged", "closed"].includes(decision.outcome));
+      }
     }
   } catch {
     // Missing or invalid instructions cannot supply routing authority.
@@ -1401,6 +1426,7 @@ function readRecoveryArtifact(reportPath: string): { artifactText?: string; targ
     });
   return {
     targetIds,
+    ...(repositoryReviewRetry ? { repositoryReviewRetry: true } : {}),
     ...(evidence.length === 0 ? {} : { artifactText: evidence.join("\n").slice(0, 32_000) }),
   };
 }

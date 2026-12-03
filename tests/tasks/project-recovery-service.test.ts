@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -15,6 +15,7 @@ import {
 const originalStateDir = process.env.TCB_STATE_DIR;
 
 afterEach(() => {
+  vi.restoreAllMocks();
   if (originalStateDir === undefined) delete process.env.TCB_STATE_DIR;
   else process.env.TCB_STATE_DIR = originalStateDir;
 });
@@ -61,6 +62,112 @@ describe("project recovery service", () => {
       }),
     );
   });
+
+  it.each([
+    ["suite", "retry", true],
+    ["suite", "mixed", false],
+    ["suite", "manual-gate", false],
+    ["other", "retry", false],
+    ["suite", "manual-review", false],
+    ["suite", "invalid", false],
+  ] as const)(
+    "validates structured PR retry identity and decisions (%s, %s)",
+    async (projectId, outcome, retryable) => {
+      vi.spyOn(Date, "now").mockReturnValue(1000);
+      const stateDir = await mkdtemp(join(tmpdir(), "project-recovery-pr-retry-"));
+      process.env.TCB_STATE_DIR = stateDir;
+      const reportPath = join(stateDir, "review");
+      await mkdir(reportPath, { recursive: true });
+      await writeFile(
+        join(reportPath, "work-order.json"),
+        JSON.stringify({
+          id: "review-1",
+          projectId: "suite",
+          task: { kind: "repository-pull-request-review" },
+        }),
+      );
+      await writeFile(
+        join(reportPath, "supervisor-final-summary.json"),
+        JSON.stringify({
+          status: "blocked",
+          projectId,
+          actionsTaken: ["Inspected draft and conflict labels; no restriction found."],
+          delegatedTasks: [],
+          finalVerification: "failed",
+          commits: [],
+          followUps: ["Automatically retry verification."],
+          pullRequestDecisions: [
+            ...(outcome === "mixed"
+              ? [
+                  {
+                    number: 2,
+                    repository: "example/suite",
+                    outcome: "manual-review",
+                    boundary: "product-decision",
+                    evidence: ["Owner must choose a product design."],
+                    nextStep: "Obtain owner decision.",
+                  },
+                ]
+              : []),
+            {
+              number: 1,
+              repository: "example/suite",
+              outcome: outcome === "mixed" || outcome === "manual-gate" ? "retry" : outcome,
+              evidence: ["Local verification timed out."],
+              nextStep: "Retry bounded verification.",
+            },
+          ],
+        }),
+      );
+      if (outcome === "manual-gate")
+        await writeFile(
+          join(reportPath, "system-gate.json"),
+          JSON.stringify({
+            accepted: true,
+            resultStatus: "blocked",
+            repairDisposition: "target-or-external-blocker",
+            findings: [{ retry: "manual" }],
+          }),
+        );
+      const dispatch = vi.fn(async () => ({ status: "queued" as const, runId: "run-2" }));
+      const result = await runProjectRecoveryPass({
+        now: 2000,
+        records: [
+          {
+            taskId: "loop:pr-review:suite:1000",
+            source: "loop-engineering",
+            name: "suite repository review",
+            status: "failed",
+            error: "blocked",
+            failureKind: "external-ci",
+            scheduledAt: 1000,
+            updatedAt: 1500,
+            repairStatus: "blocked",
+            reportPath,
+          },
+        ],
+        config: {
+          projects: [],
+          repositories: [{ id: "suite", path: "/repo/suite" }],
+          workspaces: [],
+        },
+        coordinator: new RepairCoordinator(new InMemoryRepairQueueStore()),
+        updateRepairStatus: vi.fn(),
+        dispatch,
+        canonicalize: (path) => path,
+      });
+      expect(result).toMatchObject({
+        dispatched: retryable ? 1 : 0,
+        ownerDecision: retryable || outcome === "manual-gate" ? 0 : 1,
+      });
+      if (retryable)
+        expect(dispatch).toHaveBeenCalledWith(
+          expect.objectContaining({
+            classification: expect.objectContaining({ classification: "retryable" }),
+          }),
+        );
+    },
+  );
 
   it("preserves external terminal outcomes before a large WorkOrder prompt", async () => {
     const stateDir = join(tmpdir(), `project-recovery-external-${Date.now()}`);

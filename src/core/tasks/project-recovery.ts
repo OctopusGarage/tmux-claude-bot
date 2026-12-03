@@ -18,6 +18,7 @@ export type HistoricalRecoveryInput = {
   reportPath?: string;
   artifactText?: string;
   targetIds?: string[];
+  repositoryReviewRetry?: boolean;
   attempt: number;
   laterSuccess?: boolean;
 };
@@ -174,6 +175,17 @@ export function classifyHistoricalFailure(
       classification: "retryable",
       reason: "source worktree branch state is retryable automation repair work",
     };
+  }
+  if (input.repositoryReviewRetry === true) {
+    return input.attempt >= MAX_RECOVERY_ATTEMPTS
+      ? {
+          classification: "dead-letter",
+          reason: `recovery attempt limit reached (${MAX_RECOVERY_ATTEMPTS})`,
+        }
+      : {
+          classification: "retryable",
+          reason: "validated repository review decisions require bounded automatic retry",
+        };
   }
   if (/(draft|conflict|conflicting|design decision|fingerprint|token-redaction)/.test(evidence)) {
     return {
