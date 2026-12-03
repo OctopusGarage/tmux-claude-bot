@@ -30,13 +30,58 @@ describe("sendContextReset", () => {
       data: {
         operation: "clear",
         stage: "input-validation",
-        reason: "operation-failed",
+        reason: "pending-input",
         elapsedMs: expect.any(Number),
         budgetMs: null,
       },
     });
     expect(JSON.stringify(resetLog.warn.mock.calls)).not.toMatch(/private|hidden|pending text/);
     expect(d.bridge.sendKeys).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["missing", "composer-missing"],
+    ["pending", "pending-input"],
+    ["transcript", "ambiguous-input"],
+    ["queued", "ambiguous-input"],
+    ["unavailable", "capture-unavailable"],
+    ["failed", "capture-failed"],
+    ["colors", "color-capture-failed"],
+    ["changed", "capture-changed"],
+  ])("distinguishes %s input refusal without retaining pane contents", async (scenario, reason) => {
+    const d = fakeDeps();
+    const privateText = "private input token=hidden /private/session";
+    if (scenario === "missing") d.bridge.capturePane.mockResolvedValue(privateText);
+    if (scenario === "pending") d.bridge.capturePane.mockResolvedValue(`› ${privateText}`);
+    if (scenario === "transcript")
+      d.bridge.capturePane.mockResolvedValue(`/ T R A N S C R I P T /\n› ${privateText}`);
+    if (scenario === "queued")
+      d.bridge.capturePane.mockResolvedValue(`› ${privateText}\n• Queued follow-up inputs`);
+    if (scenario === "unavailable") d.bridge.capturePane = undefined;
+    if (scenario === "failed") d.bridge.capturePane.mockRejectedValue(new Error(privateText));
+    if (scenario === "colors" || scenario === "changed") {
+      d.bridge.capturePane.mockResolvedValue(`› ${privateText}`);
+      d.bridge.capturePaneColored = vi.fn(async () => {
+        if (scenario === "colors") throw new Error(privateText);
+        return "› changed private input";
+      });
+    }
+    await expect(sendContextReset(d, "s", "clear", { ensureSubmitted: true })).rejects.toThrow(
+      /input surface/,
+    );
+    expect(resetLog.warn).toHaveBeenCalledExactlyOnceWith("automation context reset failed", {
+      session: "s",
+      data: {
+        operation: "clear",
+        stage: "input-validation",
+        reason,
+        elapsedMs: expect.any(Number),
+        budgetMs: null,
+      },
+    });
+    expect(JSON.stringify(resetLog.warn.mock.calls)).not.toMatch(/private|hidden/);
+    expect(d.bridge.sendKeys).not.toHaveBeenCalled();
+    expect(d.bridge.sendRawKey).not.toHaveBeenCalled();
   });
 
   it("keeps ordinary user failures out of automation diagnostics", async () => {

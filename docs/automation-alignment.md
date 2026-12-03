@@ -2086,3 +2086,15 @@ The external review-recovery fixture budgets twenty seconds for real Git and
 child-process startup under coverage. Deadline-expiry cases advance the clock
 beyond that same fixture budget and still assert one execution, bounded recovery
 and no late gate or revision. Production deadlines are unchanged.
+
+### Managed input refusal evidence
+
+Managed context-reset warnings distinguish unavailable/failed pane captures,
+ambiguous transcript or queued-input views, missing composers, pending input,
+failed color captures and changed captures using fixed reason codes. No pane,
+composer, color payload or raw exception enters the diagnostic. Existing refusal
+messages, input protection, identity/lease checks and retry deadlines remain
+binding. Ordinary user resets do not emit automation warnings. This evidence
+supports the next investigation; a reason code alone never authorizes replay,
+input clearing, process termination or successful recovery. Regression coverage
+is in `tests/command/context-reset.test.ts`.

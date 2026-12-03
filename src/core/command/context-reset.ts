@@ -12,6 +12,24 @@ const CONTEXT_RESET_SETTLE_MS = 250;
 const CONTEXT_RESET_SUBMIT_ATTEMPTS = 3;
 
 const log = createLogger("command.context-reset");
+type InputPaneFailureReason =
+  | "capture-unavailable"
+  | "capture-failed"
+  | "ambiguous-input"
+  | "composer-missing"
+  | "pending-input"
+  | "color-capture-failed"
+  | "capture-changed";
+
+class InputPaneError extends Error {
+  constructor(
+    readonly reason: InputPaneFailureReason,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 type ResetDiagnostics = {
   stage:
     | "input-validation"
@@ -26,6 +44,7 @@ type ResetDiagnostics = {
     | "slash-confirmation";
   reason:
     | LiveIdentityFailureReason
+    | InputPaneFailureReason
     | "operation-failed"
     | "identity-unavailable"
     | "deadline-exhausted";
@@ -50,6 +69,7 @@ export async function sendContextReset(
   try {
     await performContextReset(deps, session, op, options, diagnostic);
   } catch (error) {
+    if (error instanceof InputPaneError) diagnostic.reason = error.reason;
     if (options.ensureSubmitted === true || options.verifyOwnership) {
       log.warn("automation context reset failed", {
         session,
@@ -216,19 +236,23 @@ export async function verifyAutomationInputPane(
 ): Promise<string> {
   const capturePane = (deps.bridge as { capturePane?: (session: string) => Promise<string> })
     .capturePane;
-  if (capturePane === undefined) throw new Error("Cannot verify automation input surface");
+  if (capturePane === undefined)
+    throw new InputPaneError("capture-unavailable", "Cannot verify automation input surface");
   let pane: string;
   try {
     pane = await capturePane.call(deps.bridge, session);
   } catch {
-    throw new Error("Cannot verify automation input surface");
+    throw new InputPaneError("capture-failed", "Cannot verify automation input surface");
   }
   if (
     pane.includes("/ T R A N S C R I P T /") ||
     /^\s*Browsing .*rewind.*esc back/m.test(pane) ||
     /^\s*•?\s*Queued follow-up inputs\s*$/m.test(pane)
   )
-    throw new Error("Ambiguous automation input surface: transcript browsing or queued input");
+    throw new InputPaneError(
+      "ambiguous-input",
+      "Ambiguous automation input surface: transcript browsing or queued input",
+    );
   const composer = pane
     .split("\n")
     .reverse()
@@ -248,7 +272,10 @@ export async function verifyAutomationInputPane(
       try {
         colored = await captureColored.call(deps.bridge, session);
       } catch {
-        throw new Error("Cannot verify automation input surface colors");
+        throw new InputPaneError(
+          "color-capture-failed",
+          "Cannot verify automation input surface colors",
+        );
       }
       const latest = (text: string) =>
         text
@@ -256,7 +283,10 @@ export async function verifyAutomationInputPane(
           .reverse()
           .find((line) => /^\s*[›❯]/.test(line));
       if (latest(stripVTControlCharacters(colored)) !== composer)
-        throw new Error("Cannot verify automation input surface: capture changed");
+        throw new InputPaneError(
+          "capture-changed",
+          "Cannot verify automation input surface: capture changed",
+        );
       input = latest(unmutedComposerText(colored))
         ?.replace(/^\s*[›❯]\s*/, "")
         .trim();
@@ -272,7 +302,8 @@ export async function verifyAutomationInputPane(
           input.startsWith(`${allowedComposer} `))
       ))
   )
-    throw new Error(
+    throw new InputPaneError(
+      input === undefined ? "composer-missing" : "pending-input",
       "Cannot verify automation input surface: composer missing or contains pending input",
     );
   return pane;
