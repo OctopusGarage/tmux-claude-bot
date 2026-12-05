@@ -107,11 +107,11 @@ function renderHistory(report: PowerHistoryReport): string {
   ].join("\n");
 }
 
-function historyResult(
+async function historyResult(
   config: HostPowerConfig,
   args: string[],
   options: PowerCommandOptions,
-): CommandResult {
+): Promise<CommandResult> {
   const now = (options.now ?? Date.now)();
   let json = false;
   let since = now - 86_400_000;
@@ -139,7 +139,7 @@ function historyResult(
   if (since > now || now - since > 30 * 86_400_000) {
     return { exitCode: 1, stderr: "power history --since must be within the last 30 days" };
   }
-  const report = (options.readHistory ?? readPowerHistory)({ config, since, until: now });
+  const report = await (options.readHistory ?? readPowerHistory)({ config, since, until: now });
   return { exitCode: 0, stdout: json ? JSON.stringify(report) : renderHistory(report) };
 }
 
@@ -206,7 +206,10 @@ function removeSchedule(config: HostPowerConfig, probe: PowerScheduleProbe): Com
       };
 }
 
-export function runPowerCommand(args: string[], options: PowerCommandOptions = {}): CommandResult {
+export async function runPowerCommand(
+  args: string[],
+  options: PowerCommandOptions = {},
+): Promise<CommandResult> {
   const config = options.config ?? loadConfig().hostPower;
   const probe = options.probe ?? createPowerScheduleProbe();
   const [action, subcommand, ...rest] = args;

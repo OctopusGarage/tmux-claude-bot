@@ -29,7 +29,7 @@ function history(
 }
 
 describe("host power history", () => {
-  it("correlates a known-good quiet release, natural sleep, scheduled wake, and resume", () => {
+  it("correlates a known-good quiet release, natural sleep, scheduled wake, and resume", async () => {
     const events: PowerEvent[] = [
       {
         at: at("2026-08-12T02:00:00"),
@@ -52,7 +52,7 @@ describe("host power history", () => {
         to: "service",
       },
     ];
-    const report = history(
+    const report = await history(
       events,
       [
         "2026-08-12 02:37:10 +0800 Sleep                Entering Sleep state due to 'Sleep Service Back to Sleep'",
@@ -80,8 +80,8 @@ describe("host power history", () => {
     );
   });
 
-  it("accepts keep-awake reacquisition during the scheduled dark-wake startup", () => {
-    const report = history(
+  it("accepts keep-awake reacquisition during the scheduled dark-wake startup", async () => {
+    const report = await history(
       [
         { at: at("2026-08-12T02:00:12"), kind: "keep-awake-released" },
         { at: at("2026-08-12T09:13:56"), kind: "keep-awake-acquired" },
@@ -106,8 +106,8 @@ describe("host power history", () => {
     expect(report.status).toBe("complete");
   });
 
-  it("does not treat optional natural sleep as failed when release was observed", () => {
-    const report = history(
+  it("does not treat optional natural sleep as failed when release was observed", async () => {
+    const report = await history(
       [{ at: at("2026-08-12T02:00:12"), kind: "keep-awake-released" }],
       "2026-08-12 09:15:00 +0800 Wake                 Wake from Deep Idle due to rtc/HID Activity",
     );
@@ -116,8 +116,8 @@ describe("host power history", () => {
     );
   });
 
-  it("preserves TCB evidence and reports unavailable host evidence as incomplete", () => {
-    const report = history(
+  it("preserves TCB evidence and reports unavailable host evidence as incomplete", async () => {
+    const report = await history(
       [{ at: at("2026-08-12T02:00:12"), kind: "keep-awake-released" }],
       "",
       "unsupported",
@@ -129,13 +129,13 @@ describe("host power history", () => {
     );
   });
 
-  it("marks an unusable nonempty host response as parse-failed", () => {
-    const report = history([], "unexpected pmset output");
+  it("marks an unusable nonempty host response as parse-failed", async () => {
+    const report = await history([], "unexpected pmset output");
     expect(report.systemEvidence.status).toBe("parse-failed");
   });
 
-  it("does not combine evidence from different quiet windows", () => {
-    const report = readPowerHistory({
+  it("does not combine evidence from different quiet windows", async () => {
+    const report = await readPowerHistory({
       config,
       since: at("2026-08-11T01:30:00"),
       until: at("2026-08-12T10:00:00"),
@@ -171,13 +171,13 @@ describe("host power history", () => {
     });
   });
 
-  it("keeps the newest 200 merged events and declares truncation", () => {
+  it("keeps the newest 200 merged events and declares truncation", async () => {
     const events: PowerEvent[] = Array.from({ length: 205 }, (_, index) => ({
       at: at("2026-08-12T02:00:00") + index,
       kind: "degraded" as const,
       reason: `reason-${index}`,
     }));
-    const report = history(
+    const report = await history(
       events,
       "2026-08-12 09:15:00 +0800 Wake                 Wake from Deep Idle due to rtc/HID Activity",
     );

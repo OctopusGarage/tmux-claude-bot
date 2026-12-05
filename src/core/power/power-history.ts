@@ -1,10 +1,16 @@
-import { execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import type { HostPowerConfig } from "../../shared/types.js";
 import { tildeifyHome } from "../../shared/utils/path.js";
 import { wakeTimeFor } from "../platform/power-policy.js";
 import { type PowerEvent, readPowerEvents } from "./power-event-journal.js";
 
 const MAX_EVENTS = 200;
+const PROBE_TIMEOUT_MS = 5_000;
+const MAX_READ_BYTES = 64 * 1024 * 1024;
+const MAX_RETAINED_BYTES = 8 * 1024 * 1024;
+const MAX_LINE_BYTES = 64 * 1024;
+const SYSTEM_EVENT_RE =
+  /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) ([+-]\d{4})\s+(Sleep|DarkWake|Wake)\s{2,}(.+)$/;
 
 export type SystemPowerEvidence =
   | { status: "available"; detail: string }
@@ -49,23 +55,89 @@ export type PowerHistoryReport = {
   truncated: boolean;
 };
 
-export type PowerHistoryProbe = () => SystemPowerProbeResult;
+export type PowerHistoryProbe = () => SystemPowerProbeResult | Promise<SystemPowerProbeResult>;
 
 export function createSystemPowerHistoryProbe(platform = process.platform): PowerHistoryProbe {
-  return () => {
+  return async () => {
     if (platform !== "darwin") {
       return { status: "unsupported", detail: "macOS power history is unavailable on this host" };
     }
     try {
-      return {
-        status: "available",
-        output: execFileSync("/usr/bin/pmset", ["-g", "log"], {
-          encoding: "utf8",
-          timeout: 5_000,
-          maxBuffer: 8 * 1024 * 1024,
-        }),
-        detail: "read-only pmset power history",
-      };
+      return await new Promise<SystemPowerProbeResult>((resolve) => {
+        const startedAt = performance.now();
+        const child = spawn("/usr/bin/pmset", ["-g", "log"], {
+          stdio: ["ignore", "pipe", "ignore"],
+        });
+        let settled = false;
+        let pending = "";
+        let readBytes = 0;
+        let retainedBytes = 0;
+        let nonempty = false;
+        const rows: string[] = [];
+        const settle = (result: SystemPowerProbeResult): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(result);
+        };
+        const fail = (detail: string): void => {
+          if (settled) return;
+          settle({ status: "failed", detail });
+          child.stdout.destroy();
+          child.kill("SIGKILL");
+        };
+        const expired = (): boolean => performance.now() - startedAt >= PROBE_TIMEOUT_MS;
+        const timer = setTimeout(
+          () => fail("macOS power history probe timed out"),
+          Math.max(0, PROBE_TIMEOUT_MS - (performance.now() - startedAt)),
+        );
+        const line = (value: string): boolean => {
+          if (Buffer.byteLength(value) > MAX_LINE_BYTES) {
+            fail("macOS power history exceeded bounded read limits");
+            return false;
+          } else if (SYSTEM_EVENT_RE.test(value)) {
+            retainedBytes += Buffer.byteLength(value) + 1;
+            if (retainedBytes > MAX_RETAINED_BYTES) {
+              fail("macOS power history exceeded bounded read limits");
+              return false;
+            }
+            rows.push(value);
+          }
+          return true;
+        };
+        child.stdout.setEncoding("utf8");
+        child.stdout.on("error", () => fail("macOS power history probe failed"));
+        child.stdout.on("data", (chunk: string) => {
+          if (settled) return;
+          if (expired()) return fail("macOS power history probe timed out");
+          readBytes += Buffer.byteLength(chunk);
+          if (readBytes > MAX_READ_BYTES)
+            return fail("macOS power history exceeded bounded read limits");
+          nonempty ||= chunk.trim() !== "";
+          const lines = (pending + chunk).split("\n");
+          pending = lines.pop() ?? "";
+          for (const value of lines) {
+            if (!line(value)) return;
+          }
+          if (Buffer.byteLength(pending) > MAX_LINE_BYTES)
+            fail("macOS power history exceeded bounded read limits");
+        });
+        child.on("error", () => fail("macOS power history probe failed"));
+        child.on("close", (code) => {
+          if (settled) return;
+          if (expired()) return fail("macOS power history probe timed out");
+          if (code !== 0) return fail("macOS power history probe failed");
+          if (!line(pending)) return;
+          const output =
+            rows.length > 0 ? `${rows.join("\n")}\n` : nonempty ? "unrecognized history" : "";
+          if (expired()) return fail("macOS power history probe timed out");
+          settle({
+            status: "available",
+            output,
+            detail: "read-only pmset power history",
+          });
+        });
+      });
     } catch {
       return { status: "failed", detail: "macOS power history probe failed" };
     }
@@ -85,10 +157,8 @@ function parseSystemEvents(
 ): { events: PowerHistoryEvent[]; recognized: number } {
   const events: PowerHistoryEvent[] = [];
   let recognized = 0;
-  const pattern =
-    /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) ([+-]\d{4})\s+(Sleep|DarkWake|Wake)\s{2,}(.+)$/;
   for (const line of output.split("\n")) {
-    const match = pattern.exec(line);
+    const match = SYSTEM_EVENT_RE.exec(line);
     if (!match) continue;
     const [, date = "", time = "", offset = "", kind = "", message = ""] = match;
     const at = parseTimestamp(date, time, offset);
@@ -190,18 +260,18 @@ function check(
   return { code, status, detail };
 }
 
-export function readPowerHistory(input: {
+export async function readPowerHistory(input: {
   config: HostPowerConfig;
   since: number;
   until: number;
   readEvents?: typeof readPowerEvents;
   probe?: PowerHistoryProbe;
-}): PowerHistoryReport {
+}): Promise<PowerHistoryReport> {
   const application = (input.readEvents ?? readPowerEvents)({
     since: input.since,
     until: input.until,
   });
-  const probed = (input.probe ?? createSystemPowerHistoryProbe())();
+  const probed = await (input.probe ?? createSystemPowerHistoryProbe())();
   let systemEvidence: SystemPowerEvidence = probed;
   let systemEvents: PowerHistoryEvent[] = [];
   if (probed.status === "available") {

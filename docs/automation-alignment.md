@@ -70,6 +70,23 @@ Use the smallest durable surface that matches the scope:
 
 ## Alignment Matrix
 
+Power history streams the fixed read-only macOS probe and retains only transition
+rows. The five-second monotonic deadline, 64 MiB read, 8 MiB retained-output and
+64 KiB line limits fail closed without saving raw system logs. Only the exact
+probe child may be stopped; late output or close cannot establish success after
+failure. Asynchronous history still preserves typed CLI output, partial TCB
+evidence, newest-cycle correlation and the 200-event report bound.
+`tests/core/power-history-probe.test.ts` covers excess irrelevant output, byte
+limits, timeout/late completion, process/stream failure and chunk boundaries;
+history and command regressions retain the existing acceptance semantics.
+
+The dependency security gate requires minimatch 11.0.10 or a later 11.x release
+through all four overridden Stryker and ESLint consumers. It also checks that a
+case-insensitive call does not change a subsequent default match. This covers
+the low-severity cache advisory independently of the unchanged registry audit
+threshold. `scripts/check-dependency-security.mjs` runs in local verification
+and CI; normal matching API, wildcard compilation and literal-name checks remain.
+
 Failed deterministic `tcb dashboard` validation with `spawnSync ... ETIMEDOUT`
 remains eligible for bounded recovery when final verification never ran and no
 commits were made. The accepted blocked gate must match the WorkOrder, project
@@ -2038,8 +2055,9 @@ resolved-diagnostic boundary and stable repeated passes.
 
 ### Dependency audit delivery
 
-The existing minimatch overrides use the patched 11.0.8 release for Stryker,
-ESLint, config-array and typescript-estree. The dependency regression counts
+The minimatch overrides use the patched 11.0.10 release for Stryker,
+ESLint, config-array and typescript-estree. The dependency gate checks each
+consumer's installed release and ordinary matching-option isolation. It also counts
 joined path parts during single-row and brace-expanded wildcard compilation
 through those actual consumers, rather than relying on host-sensitive timing.
 Escaped leading `!` and `#` file names must retain literal matching. Lark and Ink
