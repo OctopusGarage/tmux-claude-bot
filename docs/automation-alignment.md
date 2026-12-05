@@ -2045,8 +2045,9 @@ resolved-diagnostic boundary and stable repeated passes.
 
 ### Dependency audit delivery
 
-The existing minimatch overrides use the patched 11.0.8 release for Stryker,
-ESLint, config-array and typescript-estree. The dependency regression counts
+The minimatch overrides use the patched 11.0.10 release for Stryker,
+ESLint, config-array and typescript-estree. The dependency gate checks each
+consumer's installed release and ordinary matching-option isolation. It also counts
 joined path parts during single-row and brace-expanded wildcard compilation
 through those actual consumers, rather than relying on host-sensitive timing.
 Escaped leading `!` and `#` file names must retain literal matching. Lark and Ink
