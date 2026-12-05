@@ -8,6 +8,7 @@ import { writeFileAtomicSync } from "../../shared/utils/atomic-write.js";
 import { createWarningCoalescer } from "../../shared/utils/log-coalescer.js";
 import { createLogger } from "../../shared/utils/logger.js";
 import { paneHasActiveTurn, paneNeedsConfirm } from "../agents/runner-base.js";
+import { isManagedResetReadinessFailure } from "../agents/transient-failure.js";
 import type { AgentKind } from "../agents/types.js";
 import { type AutomationAdmission, admitAutomationWork } from "../automation/admission.js";
 import { observeAgentCapacity } from "../automation/capacity-probe.js";
@@ -4333,6 +4334,7 @@ function isSupervisorDispatchReadinessFailure(
     text.includes("did not become ready") ||
     text.includes("no live loop supervisor session") ||
     text.includes("loop supervisor task queue is full") ||
+    isManagedResetReadinessFailure(text) ||
     isAgentStartupFailureResult(result)
   );
 }

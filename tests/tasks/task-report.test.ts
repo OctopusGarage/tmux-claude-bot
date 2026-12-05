@@ -1,7 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DailyTaskLedger,
   SCHEDULED_TASK_SOURCES,
@@ -12,11 +12,47 @@ import { recordExternalTaskReport } from "../../src/core/tasks/task-report.js";
 const originalStateDir = process.env.TCB_STATE_DIR;
 
 afterEach(() => {
+  vi.useRealTimers();
   if (originalStateDir === undefined) delete process.env.TCB_STATE_DIR;
   else process.env.TCB_STATE_DIR = originalStateDir;
 });
 
 describe("recordExternalTaskReport", () => {
+  it.each(["fixed", "blocked", "not-reproducible", "superseded"] as const)(
+    "retains a newly reported %s repair of an old failure through later audit pruning",
+    (repairStatus) => {
+      vi.useFakeTimers();
+      const now = Date.parse("2026-10-01T00:00:00Z");
+      vi.setSystemTime(now);
+      process.env.TCB_STATE_DIR = mkdtempSync(join(tmpdir(), "tcb-task-report-retention-"));
+      const ledger = new DailyTaskLedger();
+      const identity = {
+        taskId: "loop:sample:old-failure",
+        source: "loop-engineering" as const,
+        name: "sample architecture",
+        scheduledAt: now - 30 * 24 * 60 * 60 * 1000,
+      };
+      ledger.expect(identity);
+      ledger.fail(identity.taskId, {
+        endedAt: identity.scheduledAt + 1000,
+        error: "original failure",
+      });
+      const original = ledger.listAll()[0];
+      recordExternalTaskReport({ ...identity, status: "unchanged", repairStatus });
+
+      expect(new DailyTaskLedger().pruneTerminal(now + 5 * 60 * 1000)).toBe(0);
+      expect(new DailyTaskLedger().listAll()[0]).toEqual({
+        ...original,
+        repairStatus,
+        updatedAt: now,
+      });
+      const retention = 7 * 24 * 60 * 60 * 1000;
+      expect(ledger.pruneTerminal(now + retention)).toBe(0);
+      expect(ledger.pruneTerminal(now + retention + 1)).toBe(1);
+      expect(ledger.listAll()).toEqual([]);
+    },
+  );
+
   it.each(["missing", "failed", "running-timeout"])(
     "updates repair status without rewriting %s task execution metadata",
     (status) => {

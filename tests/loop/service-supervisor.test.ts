@@ -5360,6 +5360,21 @@ prReview:
   it.each([
     { status: 1, output: "Codex did not become ready in time", recovery: "ensure" },
     {
+      status: 1,
+      output: "Cannot verify automation input surface: composer missing or contains pending input",
+      recovery: "ensure",
+    },
+    {
+      status: 1,
+      output: "Cannot verify live agent identity for managed context reset",
+      recovery: "ensure",
+    },
+    {
+      status: 1,
+      output: "Agent context reset readiness deadline exhausted",
+      recovery: "ensure",
+    },
+    {
       status: 0,
       output:
         "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.",
@@ -5416,6 +5431,49 @@ prReview:
       expect(restartSupervisorSession).toHaveBeenCalledTimes(recovery === "restart" ? 1 : 0);
     },
   );
+
+  it.each([
+    { unsafe: "", attempts: 2 },
+    { unsafe: "; ownership changed", attempts: 1 },
+    { unsafe: "; process changed", attempts: 1 },
+    { unsafe: "; unresolved active turn", attempts: 1 },
+    { unsafe: "; stop unverified", attempts: 1 },
+    { unsafe: "; Codex live transcript unavailable for managed completion evidence", attempts: 1 },
+  ])("bounds managed reset refusal recovery: $unsafe", async ({ unsafe, attempts }) => {
+    process.env.TCB_STATE_DIR = mkdtempSync(join(tmpdir(), "tcb-loop-service-supervisor-state-"));
+    const projectDir = mkdtempSync(join(tmpdir(), "tcb-loop-project-"));
+    const file = writeLoopConfig({
+      projectPath: projectDir,
+      runner: ["    runner:", "      kind: agent-supervised", "      timeoutMs: 1000"].join("\n"),
+    });
+    const refusal = `Cannot verify automation input surface: composer missing or contains pending input${unsafe}`;
+    const ensureSupervisorSession = vi.fn(async () => true);
+    const restartSupervisorSession = vi.fn(async () => true);
+    const runSupervisorTask = vi.fn(async () => ({ status: 1, stdout: refusal, stderr: "" }));
+
+    const result = await runLoopServiceTickAsync({
+      configFile: file,
+      now: Date.parse("2026-07-16T10:10:00Z"),
+      schedulerStore: new LoopSchedulerStore(),
+      runCommand: (invocation) => {
+        const assessment = mockArchitectureAssessment(invocation);
+        if (assessment !== undefined) return assessment;
+        throw new Error("system runner should not run");
+      },
+      runSupervisorTask,
+      supervisorSessionName: "tmux_proj_loop-supervisor",
+      ensureSupervisorSession,
+      restartSupervisorSession,
+    });
+
+    expect(result).toMatchObject({ ran: 1, failed: 1 });
+    expect(runSupervisorTask).toHaveBeenCalledTimes(attempts);
+    expect(ensureSupervisorSession).toHaveBeenCalledTimes(attempts);
+    expect(restartSupervisorSession).not.toHaveBeenCalled();
+    expect(readFileSync(supervisorSummaryPath(process.env.TCB_STATE_DIR, "hub"), "utf8")).toContain(
+      refusal,
+    );
+  });
 
   it("dispatches agent-supervised projects to the supervisor runner without running system commands", async () => {
     process.env.TCB_STATE_DIR = mkdtempSync(join(tmpdir(), "tcb-loop-service-supervisor-state-"));

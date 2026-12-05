@@ -659,7 +659,8 @@ export class RepairCoordinator {
     this.store.update((records) => {
       for (const [id, record] of Object.entries(records)) {
         if (!isTerminal(record.status)) continue;
-        if (record.createdAt > now || now - record.createdAt <= retentionMs) continue;
+        const referenceAt = Math.max(record.createdAt, record.updatedAt);
+        if (referenceAt > now || now - referenceAt <= retentionMs) continue;
         delete records[id];
         deleted++;
       }

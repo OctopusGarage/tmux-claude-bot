@@ -16,6 +16,32 @@ afterEach(() => {
 });
 
 describe("RepairCoordinator", () => {
+  it.each(["fixed", "blocked", "not-reproducible", "superseded", "dead-letter"] as const)(
+    "retains newly settled %s evidence for an old repair through restart and pruning",
+    (status) => {
+      process.env.TCB_STATE_DIR = mkdtempSync(join(tmpdir(), "repair-terminal-retention-"));
+      const coordinator = new RepairCoordinator();
+      const retention = 7 * 24 * 60 * 60 * 1000;
+      const now = 30 * 24 * 60 * 60 * 1000;
+      const queue = coordinator.enqueue({
+        projectId: "suite",
+        projectPath: "/repo/suite",
+        source: "project-recovery",
+        taskFamily: "bug-fix",
+        fingerprint: "readiness",
+        taskId: "original",
+        now: 1000,
+      });
+      const settled = coordinator.markTerminal(queue.id, status, now);
+      const restored = new RepairCoordinator();
+      expect(restored.pruneTerminal(now + 5 * 60 * 1000)).toBe(0);
+      expect(restored.list()).toEqual([settled]);
+      expect(restored.pruneTerminal(now + retention)).toBe(0);
+      expect(restored.pruneTerminal(now + retention + 1)).toBe(1);
+      expect(restored.list()).toEqual([]);
+    },
+  );
+
   it("persists terminal execution consumption across coordinator and store restart", () => {
     process.env.TCB_STATE_DIR = mkdtempSync(join(tmpdir(), "repair-consumption-"));
     const coordinator = new RepairCoordinator();

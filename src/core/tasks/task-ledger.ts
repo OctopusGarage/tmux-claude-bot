@@ -471,7 +471,9 @@ export class DailyTaskLedger {
     this.store.update((records) => {
       for (const [taskId, record] of Object.entries(records)) {
         if (!isTerminalTaskRecord(record)) continue;
-        const referenceAt = record.scheduledAt;
+        // A historical failure can be repaired long after its scheduled time.
+        // Retain fresh execution and repair evidence for the full audit window.
+        const referenceAt = Math.max(record.scheduledAt, record.endedAt ?? 0, record.updatedAt);
         if (referenceAt > now || now - referenceAt <= retentionMs) continue;
         delete records[taskId];
         deleted++;
