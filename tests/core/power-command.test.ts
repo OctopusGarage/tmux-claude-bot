@@ -22,10 +22,10 @@ function probe(outputs: string[]): PowerScheduleProbe {
 }
 
 describe("power command", () => {
-  it("reads bounded JSON history with the same relative-time syntax as logs", () => {
+  it("reads bounded JSON history with the same relative-time syntax as logs", async () => {
     const now = Date.parse("2026-08-12T10:00:00+08:00");
     const readHistory = vi.fn(
-      (input: { since: number; until: number }): PowerHistoryReport => ({
+      async (input: { since: number; until: number }): Promise<PowerHistoryReport> => ({
         window: { since: input.since, until: input.until },
         policy: {
           mode: "scheduled",
@@ -42,7 +42,7 @@ describe("power command", () => {
         truncated: false,
       }),
     );
-    const result = runPowerCommand(["history", "--since", "24h", "--json"], {
+    const result = await runPowerCommand(["history", "--since", "24h", "--json"], {
       config,
       now: () => now,
       readHistory,
@@ -55,9 +55,9 @@ describe("power command", () => {
     );
   });
 
-  it.each(["later", "31d"])("rejects invalid or excessive history window %s", (since) => {
+  it.each(["later", "31d"])("rejects invalid or excessive history window %s", async (since) => {
     const readHistory = vi.fn();
-    const result = runPowerCommand(["history", "--since", since], {
+    const result = await runPowerCommand(["history", "--since", since], {
       config,
       now: () => Date.parse("2026-08-12T10:00:00+08:00"),
       readHistory,
@@ -66,9 +66,9 @@ describe("power command", () => {
     expect(readHistory).not.toHaveBeenCalled();
   });
 
-  it("does not inspect a wake schedule when the current mode does not require one", () => {
+  it("does not inspect a wake schedule when the current mode does not require one", async () => {
     const scheduleProbe = probe([]);
-    const result = runPowerCommand(["status", "--json"], {
+    const result = await runPowerCommand(["status", "--json"], {
       config: { ...config, mode: "always" },
       probe: scheduleProbe,
       readPowerSource: () => "battery",
@@ -83,8 +83,8 @@ describe("power command", () => {
     expect(scheduleProbe.readSchedule).not.toHaveBeenCalled();
   });
 
-  it("renders bounded JSON status", () => {
-    const result = runPowerCommand(["status", "--json"], {
+  it("renders bounded JSON status", async () => {
+    const result = await runPowerCommand(["status", "--json"], {
       config,
       now: () => Date.parse("2026-08-11T01:00:00+08:00"),
       probe: probe(["Repeating power events:\n  wake at 9:15AM every day\n"]),
@@ -103,12 +103,12 @@ describe("power command", () => {
     });
   });
 
-  it("installs only after a missing check and verifies afterwards", () => {
+  it("installs only after a missing check and verifies afterwards", async () => {
     const scheduleProbe = probe([
       "Scheduled power events:\n",
       "Repeating power events:\n  wake at 9:15AM every day\n",
     ]);
-    const result = runPowerCommand(["schedule", "install"], { config, probe: scheduleProbe });
+    const result = await runPowerCommand(["schedule", "install"], { config, probe: scheduleProbe });
     expect(result).toMatchObject({ exitCode: 0 });
     expect(scheduleProbe.runPrivileged).toHaveBeenCalledWith([
       "repeat",
@@ -118,13 +118,13 @@ describe("power command", () => {
     ]);
   });
 
-  it("installs the Singapore wake translated to the Tokyo host clock", () => {
+  it("installs the Singapore wake translated to the Tokyo host clock", async () => {
     const scheduleProbe = probe([
       "Scheduled power events:\n",
       "Repeating power events:\n  wake at 10:15AM every day\n",
     ]);
     scheduleProbe.localTimezone = () => "Asia/Tokyo";
-    const result = runPowerCommand(["schedule", "install"], { config, probe: scheduleProbe });
+    const result = await runPowerCommand(["schedule", "install"], { config, probe: scheduleProbe });
     expect(result).toMatchObject({ exitCode: 0 });
     expect(result.stdout).toContain("09:15 Asia/Singapore");
     expect(result.stdout).toContain("10:15 Asia/Tokyo");
@@ -136,37 +136,39 @@ describe("power command", () => {
     ]);
   });
 
-  it("refuses to overwrite a conflict", () => {
+  it("refuses to overwrite a conflict", async () => {
     const scheduleProbe = probe(["Repeating power events:\n  wake at 8:00AM every day\n"]);
-    const result = runPowerCommand(["schedule", "install"], { config, probe: scheduleProbe });
+    const result = await runPowerCommand(["schedule", "install"], { config, probe: scheduleProbe });
     expect(result).toMatchObject({ exitCode: 1 });
     expect(result.stderr).toMatch(/conflict/i);
     expect(scheduleProbe.runPrivileged).not.toHaveBeenCalled();
   });
 
-  it("removes only the exact managed event", () => {
+  it("removes only the exact managed event", async () => {
     const exactProbe = probe([
       "Repeating power events:\n  wake at 9:15AM every day\n",
       "Scheduled power events:\n",
     ]);
-    expect(runPowerCommand(["schedule", "remove"], { config, probe: exactProbe })).toMatchObject({
+    expect(
+      await runPowerCommand(["schedule", "remove"], { config, probe: exactProbe }),
+    ).toMatchObject({
       exitCode: 0,
     });
     expect(exactProbe.runPrivileged).toHaveBeenCalledWith(["repeat", "cancel"]);
 
     const conflictProbe = probe(["Repeating power events:\n  wake at 8:00AM every day\n"]);
-    expect(runPowerCommand(["schedule", "remove"], { config, probe: conflictProbe })).toMatchObject(
-      {
-        exitCode: 1,
-      },
-    );
+    expect(
+      await runPowerCommand(["schedule", "remove"], { config, probe: conflictProbe }),
+    ).toMatchObject({
+      exitCode: 1,
+    });
     expect(conflictProbe.runPrivileged).not.toHaveBeenCalled();
   });
 
-  it("requires scheduled mode for schedule mutation", () => {
+  it("requires scheduled mode for schedule mutation", async () => {
     const scheduleProbe = probe([]);
     expect(
-      runPowerCommand(["schedule", "install"], {
+      await runPowerCommand(["schedule", "install"], {
         config: { ...config, mode: "off" },
         probe: scheduleProbe,
       }),

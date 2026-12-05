@@ -70,6 +70,16 @@ Use the smallest durable surface that matches the scope:
 
 ## Alignment Matrix
 
+Power history streams the fixed read-only macOS probe and retains only transition
+rows. The five-second monotonic deadline, 64 MiB read, 8 MiB retained-output and
+64 KiB line limits fail closed without saving raw system logs. Only the exact
+probe child may be stopped; late output or close cannot establish success after
+failure. Asynchronous history still preserves typed CLI output, partial TCB
+evidence, newest-cycle correlation and the 200-event report bound.
+`tests/core/power-history-probe.test.ts` covers excess irrelevant output, byte
+limits, timeout/late completion, process/stream failure and chunk boundaries;
+history and command regressions retain the existing acceptance semantics.
+
 The dependency security gate requires minimatch 11.0.10 or a later 11.x release
 through all four overridden Stryker and ESLint consumers. It also checks that a
 case-insensitive call does not change a subsequent default match. This covers

@@ -223,6 +223,10 @@ and output keeps the newest 200 events. A released assertion followed by no slee
 is reported as `not-observed`, because macOS owns the sleep decision; missing TCB
 or host evidence is `incomplete`, never inferred as success from configuration.
 Checks correlate only evidence from the newest quiet-window cycle in the lookback.
+The macOS probe streams the fixed read-only command and retains only transition
+rows, so unrelated system-log volume does not consume the retained-output budget.
+Timeouts, process failures and read limits still leave host evidence incomplete;
+raw system logs are not saved.
 Keep-awake reacquisition may precede the full-wake record by up to the existing
 two-minute wake-correlation tolerance when TCB starts during macOS DarkWake.
 

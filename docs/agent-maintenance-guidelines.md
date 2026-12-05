@@ -95,6 +95,10 @@ probe. It must preserve partial evidence, treat natural sleep as optional after
 release, distinguish DarkWake from full Wake, and mark missing evidence
 `incomplete`. Correlation is restricted to the newest quiet-window cycle in the
 requested lookback; evidence from different dates must never complete one check.
+The asynchronous probe retains only transition rows within a five-second
+monotonic deadline, a 64 MiB total read, an 8 MiB retained-output budget and a
+64 KiB line limit. Timeout or overflow rejects host evidence and stops only the
+exact probe child. A late successful close cannot override a failure.
 Do not copy raw `pmset` logs into state or scan high-volume general
 application logs for this report.
 
