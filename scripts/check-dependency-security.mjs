@@ -172,6 +172,27 @@ test("minimatch escaped file names do not widen or erase matches", () => {
   }
 });
 
+test("minimatch consumers resolve the patched cache release and isolate matching options", () => {
+  const root = resolve(import.meta.dirname, "..");
+  const eslintRequire = createRequire(realpathSync(join(root, "node_modules/eslint/package.json")));
+  const tsRequire = createRequire(realpathSync(join(root, "node_modules/typescript-eslint/package.json")));
+  const consumers = [
+    createRequire(realpathSync(join(root, "node_modules/@stryker-mutator/core/package.json"))),
+    eslintRequire,
+    createRequire(eslintRequire.resolve("@eslint/config-array")),
+    createRequire(tsRequire.resolve("@typescript-eslint/typescript-estree")),
+  ];
+  for (const consumer of consumers) {
+    const version = consumer("minimatch/package.json").version;
+    const [major, minor, patch] = version.split(".").map(Number);
+    assert.ok(major === 11 && (minor > 0 || patch >= 10), `unpatched minimatch consumer: ${version}`);
+    const { minimatch } = consumer("minimatch");
+    assert.equal(minimatch("SOURCE.TS", "source.ts", { nocase: true }), true);
+    assert.equal(minimatch("SOURCE.TS", "source.ts"), false);
+    assert.equal(minimatch("source.ts", "source.ts"), true);
+  }
+});
+
 test("Lark and Ink websocket consumers terminate bounded automatic pong backlogs", () => {
   const root = resolve(import.meta.dirname, "..");
   for (const name of ["@larksuiteoapi/node-sdk", "ink"]) {

@@ -70,6 +70,13 @@ Use the smallest durable surface that matches the scope:
 
 ## Alignment Matrix
 
+The dependency security gate requires minimatch 11.0.10 or a later 11.x release
+through all four overridden Stryker and ESLint consumers. It also checks that a
+case-insensitive call does not change a subsequent default match. This covers
+the low-severity cache advisory independently of the unchanged registry audit
+threshold. `scripts/check-dependency-security.mjs` runs in local verification
+and CI; normal matching API, wildcard compilation and literal-name checks remain.
+
 Failed deterministic `tcb dashboard` validation with `spawnSync ... ETIMEDOUT`
 remains eligible for bounded recovery when final verification never ran and no
 commits were made. The accepted blocked gate must match the WorkOrder, project
