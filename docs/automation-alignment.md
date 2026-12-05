@@ -2119,3 +2119,28 @@ Uncertain execution, authoritative external/manual gates and original retry
 budgets still block replay. No PR approval or merge is inferred from retry.
 Regression coverage: `tests/tasks/project-recovery-service.test.ts` and
 `tests/tasks/project-recovery.test.ts`.
+
+### Historical task repair retention
+
+Task-ledger terminal pruning measures the seven-day retention window from the
+latest scheduled, execution-end or update timestamp. A supported repair-only
+report for an old failure must survive the next audit tick without rewriting its
+original execution status or timestamps. Unresolved tasks remain outside terminal
+pruning, and terminal records still expire after the retention window with no
+further updates. `tests/tasks/task-report.test.ts` covers fresh repair reports,
+persisted readback and exact retention expiry with a frozen clock.
+Repair Coordinator terminal history likewise retains newly settled records from
+their latest update rather than their original enqueue time; restart/expiry
+coverage lives in `tests/tasks/repair-coordinator.test.ts`. Pruning never changes
+execution, admission, ownership or retry budgets.
+
+### Immediate managed reset recovery
+
+Supervisor dispatch uses the shared managed-reset readiness classifier for its
+existing single readiness retry. A refusal re-ensures the session and revalidates
+input and ownership; it never clears input or requests a forced restart.
+Ownership/process changes, unverified stops, unresolved active turns and missing
+managed completion evidence remain excluded. Persistent refusals stop after two
+dispatches. `tests/loop/service-supervisor.test.ts` covers successful recovery,
+the retry bound and unsafe-evidence exclusions. External continuations retain
+their original deadline and authority fences.
