@@ -70,6 +70,15 @@ Use the smallest durable surface that matches the scope:
 
 ## Alignment Matrix
 
+Initial, finalization and revision supervisor prompts declare the same strict
+summary shapes: `followUps` contains strings, and an optional `learning` object
+contains all four candidate arrays, using empty arrays for unused categories.
+Malformed follow-up objects and partial learning objects remain rejected; prompt
+guidance must prevent these avoidable invalid handoffs without weakening the
+parser, completion ownership, deadlines or system gates.
+`tests/loop/work-order.test.ts` checks accepted and rejected summary shapes
+against all three prompt paths.
+
 WorkOrder registry recovery excludes failed runs with an existing system gate
 before opening delegation journals or legacy final summaries. Repeated observation
 must not parse already-gated historical recovery payloads. Ungated failures retain
