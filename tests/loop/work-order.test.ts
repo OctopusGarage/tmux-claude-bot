@@ -91,6 +91,64 @@ function automationGovernanceReviewProject(): LoopProjectConfig {
 }
 
 describe("loop supervisor work order", () => {
+  it("keeps all supervisor prompts aligned with strict follow-up and learning shapes", () => {
+    const workOrder = buildLoopWorkOrder({
+      config,
+      project: firstProject(),
+      scheduledAt: 1_750_000_000_000,
+      runId: "summary-shapes",
+    });
+    const summary = {
+      status: "blocked",
+      projectId: "datavibe",
+      actionsTaken: ["Inspected the blocked execution."],
+      delegatedTasks: [],
+      finalVerification: "failed",
+      commits: [],
+      followUps: ["Recheck the recorded blocker."],
+      learning: {
+        regressionCandidates: [],
+        capabilityEvalCandidates: [],
+        monitorOrTraceCandidates: [],
+        documentationCandidates: [],
+      },
+    };
+    const parse = (value: unknown) =>
+      parseSupervisorFinalSummary(
+        `${workOrder.requiredFinalMarker}\n${JSON.stringify(value)}`,
+        workOrder.id,
+      );
+    expect(parse(summary).ok).toBe(true);
+    expect(parse({ ...summary, learning: undefined }).ok).toBe(true);
+    expect(parse({ ...summary, followUps: [{ action: "Recheck", evidence: [] }] })).toEqual({
+      ok: false,
+      reason: "invalid-summary",
+    });
+    for (const key of Object.keys(summary.learning)) {
+      expect(parse({ ...summary, learning: { ...summary.learning, [key]: undefined } })).toEqual({
+        ok: false,
+        reason: "invalid-summary",
+      });
+    }
+    for (const prompt of [
+      buildLoopSupervisorPrompt(workOrder),
+      buildLoopSupervisorFinalizationPrompt(workOrder, "invalid-summary"),
+      buildLoopSupervisorRevisionPrompt({
+        workOrder,
+        failures: ["invalid-summary"],
+        attempt: 1,
+        maxAttempts: 2,
+        previousOutput: "invalid-summary",
+      }),
+    ]) {
+      expect(prompt).toContain("followUps must be an array of strings, never objects");
+      expect(prompt).toContain(
+        "If learning is present, all four fields are required string arrays",
+      );
+      expect(prompt).toContain("use [] for categories with no candidates");
+    }
+  });
+
   it("builds a bounded work order from project config", () => {
     const project = firstProject();
     const workOrder = buildLoopWorkOrder({
