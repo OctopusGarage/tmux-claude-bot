@@ -210,6 +210,48 @@ describe("fresh registry reads", () => {
     expect(ids(registry.recoverableFinalSummary)).toEqual(["current"]);
   });
 
+  it("does not reopen recovery evidence for already-gated failures", () => {
+    const gatedOrders = [false, true].map((journal) => {
+      const gated = run(`gated-${journal}`, "failed", {
+        resultStatus: "dispatch-failed",
+        journal,
+      });
+      if (journal) settledJournal(gated);
+      else summary(gated);
+      writeFileSync(join(dirname(gated.finalSummaryPath ?? ""), "system-gate.json"), "{}");
+      return gated;
+    });
+    const pending = run("ungated", "failed", {
+      resultStatus: "dispatch-failed",
+      journal: true,
+    });
+    settledJournal(pending);
+    vi.clearAllMocks();
+
+    const registry = readLoopSupervisorWorkOrderRegistry(NOW);
+
+    expect(ids(registry.recoverableFailed)).toEqual(["ungated"]);
+    expect(registry.terminal).toHaveLength(3);
+    const gatedRecoveryReads = vi
+      .mocked(readFileSync)
+      .mock.calls.filter(([path]) =>
+        /\/gated-(?:true|false)\/(?:iteration-attempts\/|supervisor-final-summary\.json$)/.test(
+          String(path),
+        ),
+      );
+    expect(gatedRecoveryReads).toEqual([]);
+    expect(readsEndingWith("/ungated/iteration-attempts/first.json")).toBe(1);
+
+    // A fresh observation must recover an eligible run if its gate disappears.
+    for (const gated of gatedOrders)
+      rmSync(join(dirname(gated.finalSummaryPath ?? ""), "system-gate.json"));
+    expect(ids(readLoopSupervisorWorkOrderRegistry(NOW).recoverableFailed)).toEqual([
+      "gated-false",
+      "gated-true",
+      "ungated",
+    ]);
+  });
+
   it("preserves explicit lifecycle views for mixed legacy, journal, failed, and stale records", () => {
     run("active", "in-flight");
     summary(run("summary-ready", "in-flight", { updatedAt: NOW - 13 * 60 * 60_000 }));

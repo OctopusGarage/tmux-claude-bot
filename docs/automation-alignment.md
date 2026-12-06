@@ -70,6 +70,15 @@ Use the smallest durable surface that matches the scope:
 
 ## Alignment Matrix
 
+WorkOrder registry recovery excludes failed runs with an existing system gate
+before opening delegation journals or legacy final summaries. Repeated observation
+must not parse already-gated historical recovery payloads. Ungated failures retain
+the same recovery classification and original ownership; a fresh registry observes
+gate removal without a cross-observation cache. This reduces shared observation
+and reconciliation work without changing control deadlines or acceptance gates.
+`tests/loop/supervisor-registry-reads.test.ts` verifies both legacy and journal
+history, live ungated recovery and next-observation freshness.
+
 Power history streams the fixed read-only macOS probe and retains only transition
 rows. The five-second monotonic deadline, 64 MiB read, 8 MiB retained-output and
 64 KiB line limits fail closed without saving raw system logs. Only the exact
