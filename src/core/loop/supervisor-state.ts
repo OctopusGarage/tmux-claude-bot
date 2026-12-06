@@ -325,8 +325,10 @@ export function readLoopSupervisorWorkOrderRegistry(
         record.state.status === "failed" &&
         record.state.resultStatus !== undefined &&
         RECOVERABLE_FAILED_RESULTS.has(record.state.resultStatus) &&
-        hasCompletion(record) &&
-        !existsSync(loopRunArtifactPath(record.state.projectId, record.state.runId, "systemGate")),
+        !existsSync(
+          loopRunArtifactPath(record.state.projectId, record.state.runId, "systemGate"),
+        ) &&
+        hasCompletion(record),
     ),
     abandoned: nonTerminal.filter((record) => !hasCompletion(record) && !canProgress(record)),
     staleDispatching: records.filter(
