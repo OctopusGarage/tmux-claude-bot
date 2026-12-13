@@ -105,6 +105,7 @@ import {
 import { LoopSchedulerStore, runLoopSchedulerTick } from "./scheduler.js";
 import {
   isAgentStartupFailureResult,
+  isCodexLaunchGrantRefusal,
   type LoopSupervisedRunResult,
   runLoopSupervisedProjectAsync,
   runLoopSupervisorRevisionAsync,
@@ -4335,6 +4336,7 @@ function isSupervisorDispatchReadinessFailure(
     text.includes("no live loop supervisor session") ||
     text.includes("loop supervisor task queue is full") ||
     isManagedResetReadinessFailure(text) ||
+    isCodexLaunchGrantRefusal(result) ||
     isAgentStartupFailureResult(result)
   );
 }

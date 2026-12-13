@@ -2180,3 +2180,19 @@ managed completion evidence remain excluded. Persistent refusals stop after two
 dispatches. `tests/loop/service-supervisor.test.ts` covers successful recovery,
 the retry bound and unsafe-evidence exclusions. External continuations retain
 their original deadline and authority fences.
+
+Active delegation and Loop service share the same single ensure retry for a
+Codex pre-submission refusal. Both `reason` and `output` must exactly equal
+`Codex live transcript unavailable and no fresh launch grant` on a
+`dispatch-failed` result with `finalSummaryRecovery` other than `disabled`.
+Only the native WorkOrder runner can mark this refusal eligible, after exactly
+one dispatch attempt. An unmarked error, provider retry, continuation,
+finalization, revision, external task or external PR reviewer cannot authorize
+replay through this rule. This refusal never forces a restart or supplies a grant.
+Each attempt retains the existing ownership, cancellation, transcript and grant
+checks. External reviewer selection and authority fences remain unchanged.
+`tests/loop/supervised-runner.test.ts` covers missing, mixed and disabled
+evidence, continuation and external execution. The service tests also rule out
+replay after provider retries and finalization.
+`tests/autopilot/delegated-task-supervisor-pool.test.ts` and
+`tests/loop/service-supervisor.test.ts` cover recovery and exhaustion.

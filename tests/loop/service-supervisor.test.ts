@@ -41,6 +41,7 @@ import { sessionNameFromPath } from "../../src/core/projects/sessionPathMap.js";
 import { createResourceGuardianStore } from "../../src/core/resource-guardian/store.js";
 import { DailyTaskLedger, singaporeDayWindow } from "../../src/core/tasks/task-ledger.js";
 
+const grantRefusal = "Codex live transcript unavailable and no fresh launch grant";
 const originalStateDir = process.env.TCB_STATE_DIR;
 
 // Keep service lifecycle tests independent of archive I/O; the real-Git
@@ -5358,6 +5359,7 @@ prReview:
   });
 
   it.each([
+    { status: 1, output: grantRefusal, recovery: "ensure" },
     { status: 1, output: "Codex did not become ready in time", recovery: "ensure" },
     {
       status: 1,
@@ -5387,7 +5389,7 @@ prReview:
       recovery: "restart",
     },
   ])(
-    "re-ensures and retries once when supervisor dispatch fails startup: $output",
+    "supervisor dispatch recovery ($recovery) for $output",
     async ({ status, output, recovery }) => {
       process.env.TCB_STATE_DIR = mkdtempSync(join(tmpdir(), "tcb-loop-service-supervisor-state-"));
       const projectDir = mkdtempSync(join(tmpdir(), "tcb-loop-project-"));
@@ -5411,6 +5413,7 @@ prReview:
         runSupervisorTask: async (request) => {
           dispatches.push(request.session);
           if (dispatches.length === 1) {
+            if (output === grantRefusal) return { status, stdout: "", stderr: output };
             return { status, stdout: output, stderr: "" };
           }
           const marker = finalMarkerFromPrompt(request.prompt);
@@ -5433,23 +5436,40 @@ prReview:
   );
 
   it.each([
+    { unsafe: "", attempts: 2, grant: true, prior: "finalization" },
+    { unsafe: "", attempts: 2, grant: true, prior: "provider retry" },
+    { unsafe: "", attempts: 2, grant: true },
+    { unsafe: "; process changed", attempts: 1, grant: true },
     { unsafe: "", attempts: 2 },
     { unsafe: "; ownership changed", attempts: 1 },
     { unsafe: "; process changed", attempts: 1 },
     { unsafe: "; unresolved active turn", attempts: 1 },
     { unsafe: "; stop unverified", attempts: 1 },
     { unsafe: "; Codex live transcript unavailable for managed completion evidence", attempts: 1 },
-  ])("bounds managed reset refusal recovery: $unsafe", async ({ unsafe, attempts }) => {
+  ])("bounds dispatch refusal %# $prior", async ({ unsafe, attempts, grant, prior }) => {
     process.env.TCB_STATE_DIR = mkdtempSync(join(tmpdir(), "tcb-loop-service-supervisor-state-"));
     const projectDir = mkdtempSync(join(tmpdir(), "tcb-loop-project-"));
     const file = writeLoopConfig({
       projectPath: projectDir,
       runner: ["    runner:", "      kind: agent-supervised", "      timeoutMs: 1000"].join("\n"),
     });
-    const refusal = `Cannot verify automation input surface: composer missing or contains pending input${unsafe}`;
+    const refusal = grant
+      ? `${grantRefusal}${unsafe}`
+      : `Cannot verify automation input surface: composer missing or contains pending input${unsafe}`;
     const ensureSupervisorSession = vi.fn(async () => true);
     const restartSupervisorSession = vi.fn(async () => true);
-    const runSupervisorTask = vi.fn(async () => ({ status: 1, stdout: refusal, stderr: "" }));
+    const runSupervisorTask = vi.fn(async () => ({
+      status: 1,
+      stdout: grant ? "" : refusal,
+      stderr: grant ? refusal : "",
+    }));
+    if (prior === "finalization") {
+      runSupervisorTask.mockResolvedValueOnce({ status: 0, stdout: "partial work", stderr: "" });
+    } else if (prior === "provider retry") {
+      runSupervisorTask
+        .mockResolvedValueOnce({ status: 1, stdout: "", stderr: "model is at capacity" })
+        .mockRejectedValueOnce(new Error(refusal));
+    }
 
     const result = await runLoopServiceTickAsync({
       configFile: file,
@@ -5468,7 +5488,7 @@ prReview:
 
     expect(result).toMatchObject({ ran: 1, failed: 1 });
     expect(runSupervisorTask).toHaveBeenCalledTimes(attempts);
-    expect(ensureSupervisorSession).toHaveBeenCalledTimes(attempts);
+    expect(ensureSupervisorSession).toHaveBeenCalledTimes(prior ? 1 : attempts);
     expect(restartSupervisorSession).not.toHaveBeenCalled();
     expect(readFileSync(supervisorSummaryPath(process.env.TCB_STATE_DIR, "hub"), "utf8")).toContain(
       refusal,

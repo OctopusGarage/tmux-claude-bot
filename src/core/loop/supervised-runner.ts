@@ -84,6 +84,7 @@ export type LoopSupervisedRunResult = (
   repairDisposition?: LoopRepairDisposition;
   finalSummaryRecovery?: "disabled";
   finalSummaryFreshness?: FinalSummaryFreshness;
+  initialCodexLaunchRefusal?: true;
   executionOwnership?: "quarantined";
 };
 
@@ -109,7 +110,11 @@ export type LoopSupervisorRevisionInput = LoopSupervisedRunnerInput & {
   previousOutput: string;
 };
 
-type SummaryFreshnessScope = { current: FinalSummaryFreshness; pendingConsumption: boolean };
+type SummaryFreshnessScope = {
+  current: FinalSummaryFreshness;
+  pendingConsumption: boolean;
+  dispatchAttempts: number;
+};
 
 type SupervisorPromptSequenceInput = LoopSupervisedRunnerInput & {
   prompt: string;
@@ -203,6 +208,7 @@ export async function runLoopSupervisedProjectAsync(
   const freshness = {
     current: captureFinalSummaryFreshness(input.workOrder),
     pendingConsumption: false,
+    dispatchAttempts: 0,
   };
   const controller = new AbortController();
   const dispatch = runSupervisorDispatchSequence(input, controller.signal, freshness)
@@ -248,8 +254,15 @@ export async function runLoopSupervisedProjectAsync(
     };
   }
 
+  const initialRefusal =
+    freshness.dispatchAttempts === 1 &&
+    !freshness.pendingConsumption &&
+    !hasRalphTask(input.workOrder) &&
+    !hasRalphPrReviewer(input.workOrder) &&
+    matchesCodexLaunchRefusal(result);
   return {
     ...result,
+    ...(initialRefusal ? { initialCodexLaunchRefusal: true as const } : {}),
     finalSummaryFreshness: { ...freshness.current },
     ...(freshness.pendingConsumption ? { finalSummaryRecovery: "disabled" as const } : {}),
   };
@@ -291,6 +304,7 @@ export async function runLoopSupervisorRevisionAsync(
   const freshness = {
     current: captureFinalSummaryFreshness(input.workOrder),
     pendingConsumption: false,
+    dispatchAttempts: 0,
   };
   const controller = new AbortController();
   const dispatch = runSupervisorRevisionSequence(input, controller.signal, freshness)
@@ -499,6 +513,8 @@ async function dispatchWithProviderTransientRetry(
     input.summaryFreshness.current = captureFinalSummaryFreshness(input.workOrder);
     input.summaryFreshness.pendingConsumption = false;
     try {
+      // Count every adapter call, including thrown failures and later prompts.
+      input.summaryFreshness.dispatchAttempts++;
       const result = await input.dispatch({
         session: input.supervisorSession,
         prompt:
@@ -628,6 +644,20 @@ export function isAgentStartupFailureOutput(output: string): boolean {
       normalized.includes("backend-api/codex/responses")) ||
     normalized.includes("mcp startup incomplete") ||
     (normalized.includes("hook failed") && normalized.includes("hook exited with code"))
+  );
+}
+
+export function isCodexLaunchGrantRefusal(result: LoopSupervisedRunResult): boolean {
+  return result.initialCodexLaunchRefusal === true && matchesCodexLaunchRefusal(result);
+}
+
+function matchesCodexLaunchRefusal(result: LoopSupervisedRunResult): boolean {
+  const refusal = "Codex live transcript unavailable and no fresh launch grant";
+  return (
+    result.status === "dispatch-failed" &&
+    result.finalSummaryRecovery !== "disabled" &&
+    result.reason === refusal &&
+    result.output === refusal
   );
 }
 
