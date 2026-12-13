@@ -2,8 +2,10 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import * as continuation from "../../src/core/loop/delegation-continuation.js";
 import { recoverInvalidOutputFromFinalSummary } from "../../src/core/loop/final-summary-recovery.js";
 import {
+  isCodexLaunchGrantRefusal,
   runLoopSupervisedProjectAsync,
   runLoopSupervisorRevisionAsync,
 } from "../../src/core/loop/supervised-runner.js";
@@ -40,6 +42,76 @@ const workOrder: LoopWorkOrder = {
 function workOrderWithFinalSummaryPath(finalSummaryPath: string): LoopWorkOrder {
   return { ...workOrder, finalSummaryPath };
 }
+
+describe("isCodexLaunchGrantRefusal", () => {
+  const refusal = "Codex live transcript unavailable and no fresh launch grant";
+  const failure = { status: "dispatch-failed", reason: refusal, output: refusal } as const;
+
+  it("does not authorize replay after a continuation", async () => {
+    const inspect = vi.spyOn(continuation, "inspectDelegationContinuation").mockReturnValueOnce({
+      kind: "continue",
+      sequence: 1,
+      fingerprint: "a".repeat(64),
+    });
+    const prompts: string[] = [];
+    try {
+      const result = await runLoopSupervisedProjectAsync({
+        workOrder,
+        supervisorSession: "supervisor",
+        timeoutMs: 1000,
+        dispatch: async ({ prompt }) => {
+          prompts.push(prompt);
+          if (prompts.length === 1) return { status: 0, stdout: "partial progress", stderr: "" };
+          return { status: 1, stdout: "", stderr: refusal };
+        },
+      });
+      expect(prompts).toEqual([prompts[0], prompts[0]]);
+      expect(result).toMatchObject(failure);
+      expect(isCodexLaunchGrantRefusal(result)).toBe(false);
+    } finally {
+      inspect.mockRestore();
+    }
+  });
+
+  it("does not authorize replay after external execution", async () => {
+    const result = await runLoopSupervisedProjectAsync({
+      workOrder: {
+        ...workOrder,
+        task: { kind: "architecture", implementation: { kind: "ralphworks" } },
+      },
+      supervisorSession: "supervisor",
+      timeoutMs: 1000,
+      executeTask: async () => ({
+        invocationId: "nonce",
+        taskInputSha256: "hash",
+        receiptFile: "/evidence/receipt.json",
+        receiptSha256: "hash",
+        archivePath: "/evidence/ralph-state",
+        profileFingerprint: "hash",
+      }),
+      dispatch: async () => ({ status: 1, stdout: "", stderr: refusal }),
+    });
+    expect(result).toMatchObject(failure);
+    expect(isCodexLaunchGrantRefusal(result)).toBe(false);
+  });
+
+  it("requires an exact pre-submission refusal in both fields", () => {
+    expect(isCodexLaunchGrantRefusal(failure)).toBe(false);
+    const initial = { ...failure, initialCodexLaunchRefusal: true } as const;
+    expect(isCodexLaunchGrantRefusal(initial)).toBe(true);
+    for (const override of [
+      { status: "dispatch-timeout" },
+      { finalSummaryRecovery: "disabled" },
+      { reason: "dispatch failed" },
+      { reason: refusal.toLowerCase() },
+      { output: `${refusal} ` },
+      { output: `ownership changed\n${refusal}` },
+      { output: "Codex live transcript unavailable for managed completion evidence" },
+    ] as const) {
+      expect(isCodexLaunchGrantRefusal({ ...initial, ...override })).toBe(false);
+    }
+  });
+});
 
 describe("runLoopSupervisedProjectAsync", () => {
   it("dispatches the work order prompt to the supervisor and parses completed output", async () => {

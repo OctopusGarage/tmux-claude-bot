@@ -35,6 +35,7 @@ import {
 } from "../loop/service.js";
 import {
   isAgentStartupFailureResult,
+  isCodexLaunchGrantRefusal,
   type LoopSupervisedRunResult,
   runLoopSupervisedProjectAsync,
   runLoopSupervisorRevisionAsync,
@@ -1083,6 +1084,7 @@ function isActiveDelegationSupervisorReadinessFailure(
     text.includes("did not become ready") ||
     text.includes("no live loop supervisor session") ||
     text.includes("loop supervisor task queue is full") ||
+    isCodexLaunchGrantRefusal(result) ||
     isAgentStartupFailureResult(result)
   );
 }

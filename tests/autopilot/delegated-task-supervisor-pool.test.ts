@@ -60,6 +60,7 @@ vi.mock("../../src/core/loop/supervisor-session.js", async (importOriginal) => {
   };
 });
 
+const grantRefusal = "Codex live transcript unavailable and no fresh launch grant";
 const originalStateDir = process.env.TCB_STATE_DIR;
 
 function config(poolSize: number): AppConfig {
@@ -1392,6 +1393,15 @@ workspaces:
   });
 
   it.each([
+    { transport: "reject", output: grantRefusal, recovery: "none", persistent: true, late: true },
+    { transport: "reject", output: grantRefusal, recovery: "ensure" },
+    { transport: "reject", output: grantRefusal, recovery: "ensure", persistent: true },
+    {
+      transport: "reject",
+      output: `${grantRefusal}; ownership changed`,
+      recovery: "none",
+      persistent: true,
+    },
     { transport: "reject", output: "Codex did not become ready in time", recovery: "ensure" },
     {
       transport: "resolve",
@@ -1406,8 +1416,8 @@ workspaces:
       recovery: "restart",
     },
   ])(
-    "re-ensures and retries active delegation when supervisor dispatch fails startup: $output",
-    async ({ transport, output, recovery }) => {
+    "active delegation supervisor dispatch recovery #$# ($recovery) for $output",
+    async ({ transport, output, recovery, persistent, late }) => {
       const { startActiveDelegatedTask } = await import(
         "../../src/core/autopilot/delegated-task.js"
       );
@@ -1429,7 +1439,11 @@ workspaces:
           }
           textDispatches += 1;
           message.started?.();
-          if (textDispatches === 1) {
+          if (late && textDispatches === 1) {
+            queueMicrotask(() => message.resolve("partial work"));
+            return "queued";
+          }
+          if (persistent || textDispatches === 1) {
             queueMicrotask(() =>
               transport === "reject" ? message.reject(new Error(output)) : message.resolve(output),
             );
@@ -1488,12 +1502,12 @@ workspaces:
 
       expect(startLoopSupervisor).toHaveBeenCalledTimes(recovery === "ensure" ? 2 : 1);
       expect(restartLoopSupervisor).toHaveBeenCalledTimes(recovery === "restart" ? 1 : 0);
-      expect(textDispatches).toBe(2);
+      expect(textDispatches).toBe(recovery === "none" && !late ? 1 : 2);
       expect(JSON.parse(readFileSync(join(result.reportDir, "system-gate.json"), "utf8"))).toEqual(
         expect.objectContaining({
           workOrderId: result.runId,
-          resultStatus: "completed",
-          accepted: true,
+          resultStatus: persistent ? "dispatch-failed" : "completed",
+          accepted: !persistent,
         }),
       );
     },
