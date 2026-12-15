@@ -2181,6 +2181,14 @@ dispatches. `tests/loop/service-supervisor.test.ts` covers successful recovery,
 the retry bound and unsafe-evidence exclusions. External continuations retain
 their original deadline and authority fences.
 
+Active delegation uses its single cancellation-aware ensure retry for a managed
+reset readiness failure only when the first dispatch requested a reset and the
+WorkOrder prompt is still unconsumed. The runner checks queue state and adapter
+vetoes before disabling final-summary recovery for unconsumed work. Matching
+text after consumption cannot authorize replay. The active delegation pool
+tests cover recovered, persistent and unsafe compact rejections and the same
+deadline error after prompt consumption.
+
 Active delegation and Loop service share the same single ensure retry for a
 Codex pre-submission refusal. Both `reason` and `output` must exactly equal
 `Codex live transcript unavailable and no fresh launch grant` on a

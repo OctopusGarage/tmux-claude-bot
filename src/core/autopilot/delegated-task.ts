@@ -3,6 +3,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { normalizeError } from "../../shared/utils/error.js";
 import { createLogger } from "../../shared/utils/logger.js";
 import { paneHasActiveTurn, paneNeedsConfirm } from "../agents/runner-base.js";
+import { isManagedResetReadinessFailure } from "../agents/transient-failure.js";
 import { formatCapacityTransitionNotification } from "../automation/capacity-refresh.js";
 import { AgentCapacityStore } from "../automation/capacity-store.js";
 import {
@@ -1084,6 +1085,7 @@ function isActiveDelegationSupervisorReadinessFailure(
     text.includes("did not become ready") ||
     text.includes("no live loop supervisor session") ||
     text.includes("loop supervisor task queue is full") ||
+    (result.initialResetUnconsumed === true && isManagedResetReadinessFailure(text)) ||
     isCodexLaunchGrantRefusal(result) ||
     isAgentStartupFailureResult(result)
   );
