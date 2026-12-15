@@ -15,6 +15,7 @@ import {
 const originalStateDir = process.env.TCB_STATE_DIR;
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   if (originalStateDir === undefined) delete process.env.TCB_STATE_DIR;
   else process.env.TCB_STATE_DIR = originalStateDir;
@@ -1825,6 +1826,83 @@ describe("project recovery service", () => {
       status: "blocked",
     });
   });
+
+  it.each([
+    ["runtime-guardian", "dead-letter", 3],
+    ["autopilot-delegate", "blocked", 0],
+    ["project-recovery", "dead-letter", 0],
+    ["project-recovery", "pending", 3],
+    ["project-recovery", "retry-wait", 1],
+    ["project-recovery", "pending", 1],
+    ["project-recovery", "leased", 0],
+    ["project-recovery", "running", 1],
+    ["project-recovery", "running", 0],
+  ] as const)(
+    "preserves %s %s attempt %i on stale child failure",
+    async (source, status, attempt) => {
+      vi.useFakeTimers({ now: 2000 });
+      process.env.TCB_STATE_DIR = await mkdtemp(join(tmpdir(), "tcb-stale-child-"));
+      const store = new InMemoryRepairQueueStore();
+      const queue = new RepairCoordinator(store).enqueue({
+        projectId: "demo",
+        projectPath: "/repo/demo",
+        source,
+        taskFamily: "recovery",
+        fingerprint: "stale-child",
+        taskId: "missing-original",
+        now: 1000,
+      });
+      const owned = status === "running" || status === "leased";
+      const future = status === "retry-wait" || (status === "pending" && attempt === 1);
+      const reportPath = process.env.TCB_STATE_DIR;
+      if (future) {
+        await writeFile(
+          join(reportPath, "supervisor-final-summary.json"),
+          JSON.stringify({
+            status: "completed",
+            finalVerification: "passed",
+            reviewGate: { decision: "pass" },
+          }),
+        );
+      }
+      const saved = {
+        ...queue,
+        linkedTaskIds: ["missing-original", "autopilot:old"],
+        status,
+        attempt,
+        nextAttemptAt: future ? 9000 : 1000,
+        ...(owned ? { leaseId: "new", leaseExpiresAt: 8000 } : {}),
+        ...(status === "running" && attempt === 1 ? { workOrderId: "new" } : {}),
+      };
+      store.set(queue.id, saved);
+      const writes = vi.spyOn(store, "set");
+      const updates = vi.spyOn(store, "update");
+      const updateRepairStatus = vi.fn();
+      for (const now of [2000, 3000]) {
+        await reconcileProjectRecoveryArtifacts({
+          now,
+          coordinator: new RepairCoordinator(store),
+          updateRepairStatus,
+          records: [
+            {
+              taskId: "autopilot:old",
+              source: "autopilot-delegate",
+              name: "demo active delegated task",
+              status: "failed",
+              repairStatus: future ? "pending" : "blocked",
+              ...(future ? { reportPath } : {}),
+              scheduledAt: 1100,
+              updatedAt: 1200,
+            },
+          ],
+        });
+        expect(store.get(queue.id)).toEqual(saved);
+      }
+      expect(writes).not.toHaveBeenCalled();
+      expect(updates).not.toHaveBeenCalled();
+      expect(updateRepairStatus).not.toHaveBeenCalled();
+    },
+  );
 
   it("releases a failed delegated recovery immediately instead of waiting for lease expiry", async () => {
     process.env.TCB_STATE_DIR = join(tmpdir(), `project-recovery-failed-${Date.now()}`);

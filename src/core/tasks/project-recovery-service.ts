@@ -22,7 +22,11 @@ import {
   type RecoveryClassification,
   resolveConfiguredRecoveryTarget,
 } from "./project-recovery.js";
-import { REPAIR_MAX_ATTEMPTS, type RepairCoordinator } from "./repair-coordinator.js";
+import {
+  REPAIR_MAX_ATTEMPTS,
+  type RepairCoordinator,
+  type RepairQueueRecord,
+} from "./repair-coordinator.js";
 import type { ScheduledTaskRecord, ScheduledTaskRepairStatus } from "./task-ledger.js";
 
 type RecoveryRecord = ScheduledTaskRecord & { repairStatus: "pending" | "blocked" };
@@ -870,6 +874,16 @@ export async function reconcileProjectRecoveryArtifacts(input: {
         for (const taskId of transitionedTaskIds) closedTaskIds.add(taskId);
         continue;
       }
+      // A stale child is not authority to reopen a repair or displace a newer owner.
+      if (
+        !canReturnFailedRecovery(
+          queueRecord,
+          linkedRecoveryArtifacts,
+          input.now,
+          originalRegistry.terminal,
+        )
+      )
+        continue;
       for (const recovery of linked.filter(
         (record) =>
           record.source === "autopilot-delegate" &&
@@ -977,6 +991,11 @@ export async function reconcileProjectRecoveryArtifacts(input: {
       continue;
     }
     if (supervisorPassed) {
+      if (
+        queueRecord !== undefined &&
+        !canReturnFailedRecovery(queueRecord, [record], input.now, originalRegistry.terminal)
+      )
+        continue;
       input.updateRepairStatus(
         record.taskId,
         "pending",
@@ -1026,6 +1045,43 @@ export async function reconcileProjectRecoveryArtifacts(input: {
     result.blocked++;
   }
   return result;
+}
+
+function canReturnFailedRecovery(
+  queue: RepairQueueRecord,
+  records: readonly ScheduledTaskRecord[],
+  now: number,
+  terminal: readonly UnfinishedLoopSupervisorWorkOrder[],
+): boolean {
+  if (
+    isRepairTerminal(queue.status) ||
+    queue.attempt >= REPAIR_MAX_ATTEMPTS ||
+    queue.nextAttemptAt > now ||
+    queue.status === "leased"
+  )
+    return false;
+  if (queue.status !== "running" && queue.workOrderId === undefined)
+    return queue.leaseId === undefined && queue.leaseExpiresAt === undefined;
+
+  const owner =
+    queue.workOrderId === undefined ? queue.linkedTaskIds.at(-1) : `autopilot:${queue.workOrderId}`;
+  // Project recovery links the delegate before marking the row running, without
+  // attaching an ID. A historical link alone cannot prove that worker ended.
+  if (
+    queue.workOrderId === undefined &&
+    owner?.startsWith("autopilot:") &&
+    !terminal.some(
+      ({ workOrder }) =>
+        workOrder.projectId === queue.projectId && owner === `autopilot:${workOrder.id}`,
+    )
+  )
+    return false;
+  return records.some(
+    (record) =>
+      record.taskId === owner &&
+      record.updatedAt >= queue.updatedAt &&
+      ["failed", "missing", "running-timeout"].includes(record.status),
+  );
 }
 
 function transitionRetryableArtifact(input: {

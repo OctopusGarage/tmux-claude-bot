@@ -2151,6 +2151,19 @@ is in `tests/command/context-reset.test.ts`.
 
 ### Recovery across repeated observations
 
+Task completion and Daily Task Audit may supersede earlier unresolved runs of
+the same scheduled job. Autopilot delegations and their Loop active-delegated-task
+aliases share display names across unrelated goals. Closing them requires linked
+recovery evidence or verified investigation coverage. See
+`tests/tasks/task-ledger.test.ts` and `tests/tasks/task-reconciliation.test.ts`.
+
+A failed child or a passing summary without an accepted system gate cannot
+reopen a terminal or exhausted repair, shorten backoff or release a newer lease.
+Check eligibility before writing either ledger or queue. Preserve explicit linked
+success, evidence-based closure corrections and retry of the current failed
+worker. `tests/tasks/project-recovery-service.test.ts` checks repeated observation
+with a fresh coordinator and records intermediate writes.
+
 Repository review retries persist a result fingerprint per occurrence, attempt
 and retry epoch. Admission deferrals can change the displayed reason without
 allowing replay to shorten the deadline or displace a lease. After restart,

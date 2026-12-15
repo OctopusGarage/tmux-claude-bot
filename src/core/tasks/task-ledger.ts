@@ -407,7 +407,7 @@ export class DailyTaskLedger {
         for (const [taskId, record] of entries) {
           const current = records[taskId] ?? record;
           if (current.taskId === success.taskId) continue;
-          if (current.source !== success.source || current.name !== success.name) continue;
+          if (!sameRecurringJob(current, success)) continue;
           if (current.scheduledAt >= success.scheduledAt) continue;
           if (!isUnresolvedRepairCandidate(current)) continue;
           records[taskId] = {
@@ -447,7 +447,7 @@ export class DailyTaskLedger {
     this.store.update((records) => {
       for (const [taskId, record] of Object.entries(records)) {
         if (record.taskId === success.taskId) continue;
-        if (record.source !== success.source || record.name !== success.name) continue;
+        if (!sameRecurringJob(record, success)) continue;
         if (record.scheduledAt >= success.scheduledAt) continue;
         if (!isUnresolvedRepairCandidate(record)) continue;
         records[taskId] = {
@@ -528,6 +528,17 @@ function isNonRetryableProjectRecoveryClosure(record: ScheduledTaskRecord): bool
     summary.includes("no retryable project repair remains") &&
     (hasUnsafeRecoveryEvidence([record.error, summary].join(" ")) ||
       (!isBotOwnedRetryableRecoveryEvidence(summary) && !hasOriginalRecoveryRetryEvidence(record)))
+  );
+}
+
+function sameRecurringJob(earlier: ScheduledTaskRecord, later: ScheduledTaskRecord): boolean {
+  if (earlier.source !== later.source || earlier.name !== later.name) return false;
+  // Delegations share a display name across goals. Only linked or verified coverage can close them.
+  if (earlier.source === "autopilot-delegate") return false;
+  return (
+    earlier.source !== "loop-engineering" ||
+    (!earlier.taskId.includes(":active-delegated-task:") &&
+      !later.taskId.includes(":active-delegated-task:"))
   );
 }
 
