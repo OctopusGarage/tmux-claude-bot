@@ -75,8 +75,7 @@ describe("RepairCoordinator", () => {
     }
     const restored = new RepairCoordinator();
     restored.claimIds([queue.id], { now: 40_000, leaseId: "lease-2", limit: 1 });
-    restored.markRunning(queue.id, "lease-2", 40_000);
-    restored.attachWorkOrder(queue.id, "recovery-2", 40_000);
+    restored.markRunning(queue.id, "lease-2", 40_000, "recovery-2");
     const owner = restored.list().find((item) => item.id === queue.id);
     expect(
       restored.releaseForRetry(queue.id, 41_000, {
@@ -91,6 +90,36 @@ describe("RepairCoordinator", () => {
         settledTaskId: "autopilot:recovery-2",
       }),
     ).toMatchObject({ attempt: 2, status: "retry-wait", nextAttemptAt: 102_000 });
+  });
+
+  it("rechecks qualified ownership during settlement and after a detached failure", () => {
+    process.env.TCB_STATE_DIR = mkdtempSync(join(tmpdir(), "repair-release-"));
+    const coordinator = new RepairCoordinator();
+    const { id } = coordinator.enqueue({
+      projectId: "suite",
+      projectPath: "/repo/suite",
+      source: "project-recovery",
+      taskFamily: "bug-fix",
+      fingerprint: "ownership",
+      taskId: "original",
+      now: 1000,
+    });
+    coordinator.linkTaskIds(id, ["autopilot:old", "autopilot:new"], 1000);
+    coordinator.claimIds([id], { now: 1001, leaseId: "lease", limit: 1 });
+    coordinator.markRunning(id, "lease", 1001);
+    const stale = { detachWorkOrder: true, settledTaskId: "autopilot:old" };
+    expect(coordinator.releaseForRetry(id, 1002, stale)).toBeUndefined();
+    coordinator.attachWorkOrder(id, "new", 1003);
+    coordinator.releaseToQueue(id, 1004, 2000);
+    const current = { detachWorkOrder: true, settledTaskId: "autopilot:new" };
+    const restored = new RepairCoordinator();
+    expect(restored.releaseForRetry(id, 1500, current)).toBeUndefined();
+    expect(restored.releaseForRetry(id, 2000, stale)).toBeUndefined();
+    expect(restored.releaseForRetry(id, 2000, current)).toMatchObject({
+      attempt: 1,
+      nextAttemptAt: 32000,
+    });
+    expect(new RepairCoordinator().releaseForRetry(id, 40000, stale)).toBeUndefined();
   });
 
   it.each([3, 47, 78])("preserves historical terminal retry budget %s", (attempt) => {

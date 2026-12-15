@@ -906,7 +906,10 @@ describe("project recovery service", () => {
         return;
       }
       expect(result).toMatchObject({ deferred: 0, dispatched: 0 });
-      expect(coordinator.list()[0]).toMatchObject({ status: "pending" });
+      expect(coordinator.list()[0]).toMatchObject({
+        status: "pending",
+        recoveryRelease: { workOrderId: "terminal-recovery" },
+      });
     },
   );
 
@@ -2066,6 +2069,144 @@ describe("project recovery service", () => {
     },
   );
 
+  it.each([
+    ["loop", "legacy"],
+    ["delegate", "legacy"],
+    ["loop", "generic"],
+    ["loop", "late"],
+    ["delegate", "generic"],
+    ["delegate", "settled"],
+    ["delegate", "qualified"],
+    ["loop", "qualified"],
+    ["loop", "unleased"],
+    ["delegate", "unleased"],
+  ] as const)("isolates qualified retry for %s with %s ownership", async (source, mode) => {
+    vi.useFakeTimers({ now: 2200 });
+    const reportPath = await mkdtemp(join(tmpdir(), "tcb-qualified-"));
+    process.env.TCB_STATE_DIR = reportPath;
+    await writeFile(
+      join(reportPath, "supervisor-final-summary.json"),
+      JSON.stringify({
+        status: "blocked",
+        projectId: "demo",
+        actionsTaken: ["Confirmed source dev is 12 ahead and 5 behind origin/dev."],
+        finalVerification: "failed",
+        reviewGate: { decision: "block" },
+        followUps: ["Reconcile source branch divergence before retrying project recovery."],
+      }),
+    );
+    const store = new InMemoryRepairQueueStore();
+    const coordinator = new RepairCoordinator(store);
+    const row = coordinator.enqueue({
+      projectId: "demo",
+      projectPath: "/repo/demo",
+      source: "project-recovery",
+      taskFamily: "recovery",
+      fingerprint: "qualified",
+      taskId: "missing-original",
+      now: 1000,
+    });
+    if (mode === "late") {
+      await writeFile(
+        join(reportPath, "system-gate.json"),
+        JSON.stringify({ workOrderId: "new", projectId: "demo" }),
+      );
+    }
+    const old =
+      mode === "late"
+        ? "loop:demo:active-delegated-task:2000"
+        : source === "loop"
+          ? "loop:demo:bug-fix:1100"
+          : "autopilot:old";
+    store.set(row.id, {
+      ...row,
+      attempt: mode === "unleased" ? 0 : 2,
+      ...(mode === "settled" ? { settledRecoveryTaskIds: [old] } : {}),
+    });
+    if (mode !== "unleased") {
+      coordinator.claimIds([row.id], { now: 2000, leaseId: "live", limit: 1 });
+      coordinator.linkTaskIds(row.id, ["autopilot:new"], 2000);
+      coordinator.markRunning(row.id, "live", 2000, mode === "legacy" ? undefined : "new");
+    }
+    const before = coordinator.linkTaskIds(row.id, [old], 2100);
+    const records = [
+      {
+        taskId: old,
+        source: source === "loop" ? "loop-engineering" : "autopilot-delegate",
+        name: "demo",
+        status: "failed",
+        repairStatus: "pending",
+        scheduledAt: mode === "late" ? 2000 : 1100,
+        endedAt: mode === "late" ? 2100 : 1200,
+        updatedAt: 2100,
+        reportPath,
+      },
+      ...(mode === "unleased"
+        ? []
+        : [
+            {
+              taskId: "autopilot:new",
+              source: "autopilot-delegate",
+              name: "demo",
+              status: mode === "legacy" ? "running" : "failed",
+              repairStatus: "pending",
+              scheduledAt: 2000,
+              updatedAt: 2000,
+              ...(mode === "qualified" ? { reportPath } : {}),
+            } as const,
+          ]),
+    ] as const;
+    const updateRepairStatus = vi.fn();
+    const writes = vi.spyOn(store, "set");
+    const updates = vi.spyOn(store, "update");
+    for (const now of [2200, 2300, 90000]) {
+      await reconcileProjectRecoveryArtifacts({
+        now,
+        records,
+        coordinator: new RepairCoordinator(store),
+        updateRepairStatus,
+      });
+      if (mode === "legacy") {
+        expect(store.get(row.id)).toEqual(before);
+        expect(updateRepairStatus).not.toHaveBeenCalled();
+        expect(writes).not.toHaveBeenCalled();
+        expect(updates).not.toHaveBeenCalled();
+      } else if (mode === "late") {
+        expect(store.get(row.id)).toMatchObject({
+          status: "dead-letter",
+          attempt: 3,
+          settledRecoveryTaskIds: [old],
+        });
+      } else if (mode === "qualified") {
+        expect(store.get(row.id)).toMatchObject({
+          status: "dead-letter",
+          attempt: 3,
+          settledRecoveryTaskIds: ["autopilot:new"],
+        });
+      } else if (mode === "unleased") {
+        expect(store.get(row.id)).toMatchObject({
+          status: "retry-wait",
+          attempt: 1,
+          nextAttemptAt: 32200,
+          settledRecoveryTaskIds: [old],
+        });
+      } else {
+        expect(store.get(row.id)).toMatchObject({
+          status: "pending",
+          attempt: 2,
+          nextAttemptAt: 2200,
+        });
+        expect(store.get(row.id)?.leaseId).toBeUndefined();
+        expect(writes).toHaveBeenCalledTimes(1);
+        expect(updateRepairStatus).toHaveBeenCalledWith(
+          "autopilot:new",
+          "pending",
+          expect.any(String),
+        );
+      }
+    }
+  });
+
   it("drops expired ownership and binds only the new lease to the next delegate", () => {
     const coordinator = new RepairCoordinator(new InMemoryRepairQueueStore());
     const { id } = coordinator.enqueue({
@@ -2084,6 +2225,13 @@ describe("project recovery service", () => {
     expect(expired).toMatchObject({ status: "retry-wait", attempt: 1 });
     expect(expired?.workOrderId).toBeUndefined();
     const now = expired?.nextAttemptAt ?? 0;
+    expect(
+      coordinator.releaseForRetry(id, now, {
+        settledTaskId: "autopilot:old",
+        detachWorkOrder: true,
+      }),
+    ).toBeUndefined();
+    expect(coordinator.list()[0]).toEqual(expired);
     coordinator.claimIds([id], { now, leaseId: "second", limit: 1 });
     expect(coordinator.markRunning(id, "first", now, "late")).toBeUndefined();
     expect(coordinator.markRunning(id, "second", now, "new")).toMatchObject({
@@ -2391,7 +2539,7 @@ describe("project recovery service", () => {
     });
     coordinator.linkTaskIds(queue.id, ["autopilot:stale-runtime-recovery"], 1_000);
     coordinator.claimIds([queue.id], { now: 1_001, leaseId: "recovery", limit: 1 });
-    coordinator.markRunning(queue.id, "recovery", 1_001);
+    coordinator.markRunning(queue.id, "recovery", 1_001, "stale-runtime-recovery");
     const updateRepairStatus = vi.fn((taskId, repairStatus, summary) => {
       const record = records.find((entry) => entry.taskId === taskId);
       if (record !== undefined) Object.assign(record, { repairStatus, summary });
@@ -2877,7 +3025,7 @@ describe("project recovery service", () => {
       1_000,
     );
     coordinator.claimIds([queue.id], { now: 1_001, leaseId: "recovery", limit: 1 });
-    coordinator.markRunning(queue.id, "recovery", 1_001);
+    coordinator.markRunning(queue.id, "recovery", 1_001, "new-divergence-recovery");
     const updateRepairStatus = vi.fn();
 
     const result = await reconcileProjectRecoveryArtifacts({
@@ -2979,7 +3127,7 @@ describe("project recovery service", () => {
     });
     coordinator.linkTaskIds(queue.id, ["autopilot:blocked-recovery"], 1_000);
     coordinator.claimIds([queue.id], { now: 1_001, leaseId: "recovery", limit: 1 });
-    coordinator.markRunning(queue.id, "recovery", 1_001);
+    coordinator.markRunning(queue.id, "recovery", 1_001, "blocked-recovery");
     const updateRepairStatus = vi.fn();
 
     const result = await reconcileProjectRecoveryArtifacts({
@@ -3160,7 +3308,7 @@ describe("project recovery service", () => {
     });
     coordinator.linkTaskIds(queue.id, ["autopilot:blocked-recovery"], 1_000);
     coordinator.claimIds([queue.id], { now: 1_001, leaseId: "recovery", limit: 1 });
-    coordinator.markRunning(queue.id, "recovery", 1_001);
+    coordinator.markRunning(queue.id, "recovery", 1_001, "blocked-recovery");
     const updateRepairStatus = vi.fn();
 
     const result = await reconcileProjectRecoveryArtifacts({

@@ -24,8 +24,10 @@ import {
 } from "./project-recovery.js";
 import {
   canReturnFailedRecovery,
+  canSettleRecoveryArtifact,
   REPAIR_MAX_ATTEMPTS,
   type RepairCoordinator,
+  type RepairQueueRecord,
 } from "./repair-coordinator.js";
 import type { ScheduledTaskRecord, ScheduledTaskRepairStatus } from "./task-ledger.js";
 
@@ -853,6 +855,7 @@ export async function reconcileProjectRecoveryArtifacts(input: {
           record.source === "autopilot-delegate" &&
           record.taskId !== queueRecord.linkedTaskIds[0] &&
           ["failed", "missing", "running-timeout"].includes(record.status) &&
+          canSettleRecoveryArtifact(queueRecord, record.taskId, input.now) &&
           retryableBlockedRecoveryArtifact(record.reportPath),
       );
       const terminalRecord = [...retryableBlockedRecoveries].sort(
@@ -861,7 +864,7 @@ export async function reconcileProjectRecoveryArtifacts(input: {
       if (terminalRecord !== undefined) {
         const transitionedTaskIds = transitionRetryableArtifact({
           coordinator: input.coordinator,
-          queueRecordId: queueRecord.id,
+          queueRecord,
           terminalRecord,
           now: input.now,
           records: [...originals, ...retryableBlockedRecoveries],
@@ -1017,7 +1020,7 @@ export async function reconcileProjectRecoveryArtifacts(input: {
       } else {
         transitionRetryableArtifact({
           coordinator: input.coordinator,
-          queueRecordId: queueRecord.id,
+          queueRecord,
           terminalRecord: record,
           now: input.now,
           records: [record],
@@ -1052,7 +1055,7 @@ function failedDelegateIds(records: readonly ScheduledTaskRecord[]): string[] {
 function transitionRetryableArtifact(input: {
   terminalRecord: ScheduledTaskRecord;
   coordinator: RepairCoordinator;
-  queueRecordId: string;
+  queueRecord: RepairQueueRecord;
   now: number;
   records: readonly ScheduledTaskRecord[];
   updateRepairStatus: (
@@ -1072,10 +1075,20 @@ function transitionRetryableArtifact(input: {
     summaryPath === undefined
       ? undefined
       : readJson(join(dirname(summaryPath), "system-gate.json"));
-  const released = input.coordinator.releaseForRetry(input.queueRecordId, input.now, {
+  const expectedWorkOrderId = typeof gate?.workOrderId === "string" ? gate.workOrderId : undefined;
+  if (
+    !canSettleRecoveryArtifact(
+      input.queueRecord,
+      input.terminalRecord.taskId,
+      input.now,
+      expectedWorkOrderId,
+    )
+  )
+    return taskIds;
+  const released = input.coordinator.releaseForRetry(input.queueRecord.id, input.now, {
     detachWorkOrder: true,
     settledTaskId: input.terminalRecord.taskId,
-    ...(typeof gate?.workOrderId === "string" ? { expectedWorkOrderId: gate.workOrderId } : {}),
+    ...(expectedWorkOrderId === undefined ? {} : { expectedWorkOrderId }),
   });
   const settled =
     released ??
@@ -1083,10 +1096,16 @@ function transitionRetryableArtifact(input: {
       .list()
       .find(
         (record) =>
-          record.id === input.queueRecordId &&
+          record.id === input.queueRecord.id &&
           record.workOrderId === undefined &&
           ["pending", "retry-wait", "dead-letter"].includes(record.status) &&
-          record.settledRecoveryTaskIds?.includes(input.terminalRecord.taskId),
+          record.settledRecoveryTaskIds?.includes(input.terminalRecord.taskId) &&
+          canSettleRecoveryArtifact(
+            record,
+            input.terminalRecord.taskId,
+            input.now,
+            expectedWorkOrderId,
+          ),
       );
   if (settled === undefined) return taskIds;
   const exhausted = settled.status === "dead-letter";

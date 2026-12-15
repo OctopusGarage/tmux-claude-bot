@@ -2165,7 +2165,13 @@ worker. Project recovery binds the dispatched WorkOrder ID when the lease become
 running. Admission, artifact reconciliation and direct delegated failure handling
 require the linked failed owner before releasing a running group. Link order and
 repair timestamps cannot identify an owner. Unbound running groups retain their
-lease until authoritative settlement or expiry. See
+lease until authoritative settlement or expiry. Filter qualified retry reports
+by owner before choosing a grouped failure and recheck ownership when settling
+either a group or a standalone task. A generic return retains the released
+WorkOrder identity for late evidence across passes and restarts. A matching
+Loop report needs the WorkOrder ID from its gate. Once charged, the same
+attempt permits ledger projection only. Expiry also consumes the attempt.
+Due unleased originals without an earlier release retain ordinary retry. See
 `tests/tasks/task-reconciliation.test.ts` for direct failure settlement.
 `tests/tasks/project-recovery-service.test.ts` checks repeated observation
 with a fresh coordinator and records intermediate writes.

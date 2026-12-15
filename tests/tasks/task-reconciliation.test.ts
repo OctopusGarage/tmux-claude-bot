@@ -424,6 +424,8 @@ describe("autopilot delegated task reconciliation", () => {
       await reconcileAutopilotDelegatedTasks({ now: 6, ledger });
       const expected = owner === "current" ? "pending" : "running";
       expect(coordinator.list()[0]?.status).toBe(expected);
+      if (owner === "current")
+        expect(new RepairCoordinator().list()[0]?.recoveryRelease).toEqual({ workOrderId: runId });
       expect(ledger.listAll().find((record) => record.taskId === "original")?.repairStatus).toBe(
         expected,
       );
