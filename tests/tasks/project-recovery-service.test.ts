@@ -389,6 +389,7 @@ describe("project recovery service", () => {
     });
 
     expect(result).toMatchObject({ unconfigured: 0, dispatched: 1 });
+    expect(coordinator.list()[0]).toMatchObject({ status: "running", workOrderId: "run-2" });
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
         target: expect.objectContaining({
@@ -840,62 +841,74 @@ describe("project recovery service", () => {
     );
   });
 
-  it("releases a recovery lease when every linked WorkOrder is already terminal", async () => {
-    process.env.TCB_STATE_DIR = join(tmpdir(), `project-recovery-terminal-${Date.now()}`);
-    writeLoopSupervisorWorkOrderState({
-      workOrder: {
-        id: "terminal-recovery",
+  it.each(["terminal-recovery", "new", "unbound", "leased"])(
+    "checks recovery owner %s before releasing at admission",
+    async (owner) => {
+      vi.useFakeTimers({ now: 2000 });
+      process.env.TCB_STATE_DIR = await mkdtemp(join(tmpdir(), "project-recovery-terminal-"));
+      writeLoopSupervisorWorkOrderState({
+        workOrder: {
+          id: "terminal-recovery",
+          projectId: "geo",
+          projectName: "Geo",
+          projectPath: "/repo/geo",
+          scheduledAt: 1_000,
+          requiredFinalMarker: "[done]",
+          task: { kind: "active-delegated-task" },
+        } as never,
+        supervisorSession: "tmux_proj_loop-supervisor-1",
+        status: "failed",
+        resultStatus: "invalid-output",
+        now: 1_500,
+      });
+      const coordinator = new RepairCoordinator(new InMemoryRepairQueueStore());
+      const active = coordinator.enqueue({
         projectId: "geo",
-        projectName: "Geo",
         projectPath: "/repo/geo",
-        scheduledAt: 1_000,
-        requiredFinalMarker: "[done]",
-        task: { kind: "active-delegated-task" },
-      } as never,
-      supervisorSession: "tmux_proj_loop-supervisor-1",
-      status: "failed",
-      resultStatus: "invalid-output",
-      now: 1_500,
-    });
-    const coordinator = new RepairCoordinator(new InMemoryRepairQueueStore());
-    const active = coordinator.enqueue({
-      projectId: "geo",
-      projectPath: "/repo/geo",
-      source: "project-recovery",
-      taskFamily: "bug-fix",
-      fingerprint: "old-failure",
-      taskId: "autopilot:terminal-recovery",
-      now: 1_000,
-    });
-    coordinator.claimIds([active.id], { now: 1_001, leaseId: "active", limit: 1 });
+        source: "project-recovery",
+        taskFamily: "bug-fix",
+        fingerprint: "old-failure",
+        taskId: "autopilot:terminal-recovery",
+        now: 1_000,
+      });
+      coordinator.claimIds([active.id], { now: 1_001, leaseId: "active", limit: 1 });
 
-    const result = await runProjectRecoveryPass({
-      now: 2_000,
-      records: [
-        {
-          taskId: "loop:geo:bug-fix:2",
-          source: "loop-engineering",
-          name: "geo bug-fix",
-          status: "failed",
-          summary: "supervisor-failed because worker handoff failed",
-          scheduledAt: 1_500,
-          updatedAt: 1_900,
-          repairStatus: "pending",
+      if (owner !== "leased") coordinator.markRunning(active.id, "active", 1001);
+      if (owner !== "unbound" && owner !== "leased")
+        coordinator.attachWorkOrder(active.id, owner, 1001);
+      const result = await runProjectRecoveryPass({
+        now: 2_000,
+        records: [
+          {
+            taskId: "loop:geo:bug-fix:2",
+            source: "loop-engineering",
+            name: "geo bug-fix",
+            status: "failed",
+            summary: "supervisor-failed because worker handoff failed",
+            scheduledAt: 1_500,
+            updatedAt: 1_900,
+            repairStatus: "pending",
+          },
+        ],
+        config: {
+          projects: [{ id: "geo", name: "Geo", path: "/repo/geo" }],
+          repositories: [],
+          workspaces: [],
         },
-      ],
-      config: {
-        projects: [{ id: "geo", name: "Geo", path: "/repo/geo" }],
-        repositories: [],
-        workspaces: [],
-      },
-      coordinator,
-      updateRepairStatus: vi.fn(),
-      canonicalize: (path) => path,
-    });
+        coordinator,
+        updateRepairStatus: vi.fn(),
+        canonicalize: (path) => path,
+      });
 
-    expect(result).toMatchObject({ deferred: 0, dispatched: 0 });
-    expect(coordinator.list()[0]).toMatchObject({ status: "pending" });
-  });
+      if (owner !== "terminal-recovery") {
+        expect(result).toMatchObject({ deferred: 1, dispatched: 0 });
+        expect(coordinator.list()[0]).toMatchObject({ leaseId: "active" });
+        return;
+      }
+      expect(result).toMatchObject({ deferred: 0, dispatched: 0 });
+      expect(coordinator.list()[0]).toMatchObject({ status: "pending" });
+    },
+  );
 
   it("closes a delegated recovery from an authoritative successful final summary", async () => {
     const root = join(tmpdir(), `project-recovery-${Date.now()}`);
@@ -1138,7 +1151,9 @@ describe("project recovery service", () => {
       },
     ],
   ])("keeps a passing recovery retryable when its system gate is %s", async (_case, gate) => {
-    const root = join(tmpdir(), `project-recovery-gate-${Date.now()}-${_case}`);
+    vi.useFakeTimers({ now: 2000 });
+    const root = await mkdtemp(join(tmpdir(), "project-recovery-gate-"));
+    process.env.TCB_STATE_DIR = root;
     const runDir = join(root, "run");
     await mkdir(runDir, { recursive: true });
     await writeFile(
@@ -1164,22 +1179,22 @@ describe("project recovery service", () => {
       source: "project-recovery",
       taskFamily: "bug-fix",
       fingerprint: "missing-system-gate",
-      taskId: "loop:geo:bug-fix:gate",
+      taskId: "autopilot:run",
       now: 1_000,
     });
     coordinator.claimIds([queue.id], { now: 1_001, leaseId: "recovery", limit: 1 });
-    coordinator.markRunning(queue.id, "recovery", 1_001);
+    coordinator.markRunning(queue.id, "recovery", 1_001, "run");
     const updateRepairStatus = vi.fn();
 
     const result = await reconcileProjectRecoveryArtifacts({
       now: 2_000,
       records: [
         {
-          taskId: "loop:geo:bug-fix:gate",
-          source: "loop-engineering",
+          taskId: "autopilot:run",
+          source: "autopilot-delegate",
           name: "geo bug-fix",
           status: "failed",
-          summary: "Project recovery delegated run recovery.",
+          summary: "Project recovery delegated run run.",
           reportPath: runDir,
           scheduledAt: 1_000,
           updatedAt: 1_500,
@@ -1192,12 +1207,65 @@ describe("project recovery service", () => {
 
     expect(result).toEqual({ checked: 1, fixed: 0, blocked: 0 });
     expect(updateRepairStatus).toHaveBeenCalledWith(
-      "loop:geo:bug-fix:gate",
+      "autopilot:run",
       "pending",
       expect.stringContaining("system gate"),
     );
     expect(coordinator.list().find((record) => record.id === queue.id)).toMatchObject({
       status: "pending",
+    });
+  });
+
+  it("keeps an unleased Loop original retryable without an accepted gate", async () => {
+    vi.useFakeTimers({ now: 2000 });
+    const reportPath = await mkdtemp(join(tmpdir(), "project-recovery-original-"));
+    process.env.TCB_STATE_DIR = reportPath;
+    await writeFile(
+      join(reportPath, "supervisor-final-summary.json"),
+      JSON.stringify({
+        status: "completed",
+        finalVerification: "passed",
+        reviewGate: { decision: "pass" },
+      }),
+    );
+    const coordinator = new RepairCoordinator(new InMemoryRepairQueueStore());
+    const taskId = "loop:geo:bug-fix:gate";
+    coordinator.enqueue({
+      projectId: "geo",
+      projectPath: "/repo/geo",
+      source: "project-recovery",
+      taskFamily: "bug-fix",
+      fingerprint: "missing-system-gate",
+      taskId,
+      now: 1000,
+    });
+    const updateRepairStatus = vi.fn();
+    await reconcileProjectRecoveryArtifacts({
+      now: 2000,
+      coordinator,
+      updateRepairStatus,
+      records: [
+        {
+          taskId,
+          source: "loop-engineering",
+          name: "geo bug-fix",
+          status: "failed",
+          repairStatus: "running",
+          reportPath,
+          scheduledAt: 1000,
+          updatedAt: 1500,
+        },
+      ],
+    });
+    expect(updateRepairStatus).toHaveBeenCalledWith(
+      taskId,
+      "pending",
+      expect.stringContaining("system gate"),
+    );
+    expect(coordinator.list()[0]).toMatchObject({
+      status: "pending",
+      attempt: 0,
+      nextAttemptAt: 2000,
     });
   });
 
@@ -1904,6 +1972,128 @@ describe("project recovery service", () => {
     },
   );
 
+  it.each(["loop", "bound-loop", "control", "stale", "bound-stale", "absent-live"] as const)(
+    "keeps running ownership after appending a historical task (%s)",
+    async (variant) => {
+      vi.useFakeTimers({ now: 2200 });
+      const reportPath = await mkdtemp(join(tmpdir(), "tcb-appended-"));
+      process.env.TCB_STATE_DIR = reportPath;
+      const loop = variant.endsWith("loop") || variant === "control";
+      if (variant.endsWith("loop")) {
+        await writeFile(
+          join(reportPath, "supervisor-final-summary.json"),
+          JSON.stringify({
+            status: "completed",
+            finalVerification: "passed",
+            reviewGate: { decision: "pass" },
+          }),
+        );
+      }
+      if (!loop) {
+        writeLoopSupervisorWorkOrderState({
+          workOrder: {
+            id: "old",
+            projectId: "demo",
+            projectName: "Demo",
+            projectPath: "/repo/demo",
+            scheduledAt: 1100,
+            requiredFinalMarker: "[done]",
+            task: { kind: "active-delegated-task" },
+          } as never,
+          supervisorSession: "tmux_proj_loop-supervisor-1",
+          status: "failed",
+          resultStatus: "invalid-output",
+          now: 1200,
+        });
+      }
+      const store = new InMemoryRepairQueueStore();
+      const coordinator = new RepairCoordinator(store);
+      const { id } = coordinator.enqueue({
+        projectId: "demo",
+        projectPath: "/repo/demo",
+        source: "project-recovery",
+        taskFamily: "recovery",
+        fingerprint: "appended",
+        taskId: "missing-original",
+        now: 1000,
+      });
+      coordinator.claimIds([id], { now: 2000, leaseId: "live", limit: 1 });
+      coordinator.linkTaskIds(id, ["autopilot:new"], 2000);
+      coordinator.markRunning(id, "live", 2000);
+      if (variant.startsWith("bound-")) coordinator.attachWorkOrder(id, "new", 2000);
+      const taskId = loop ? "loop:demo:bug-fix:1100" : "autopilot:old";
+      const saved = coordinator.linkTaskIds(id, [taskId], 2100);
+      const writes = vi.spyOn(store, "set");
+      const updates = vi.spyOn(store, "update");
+      const updateRepairStatus = vi.fn();
+      for (const now of [2200, 2300]) {
+        await reconcileProjectRecoveryArtifacts({
+          now,
+          coordinator: new RepairCoordinator(store),
+          updateRepairStatus,
+          records: [
+            ...(variant === "absent-live"
+              ? []
+              : [
+                  {
+                    taskId: "autopilot:new",
+                    source: "autopilot-delegate",
+                    name: "demo",
+                    status: "running",
+                    scheduledAt: 2000,
+                    updatedAt: 2000,
+                  } as const,
+                ]),
+            {
+              taskId,
+              source: loop ? "loop-engineering" : "autopilot-delegate",
+              name: "demo",
+              status: "failed",
+              repairStatus: "pending",
+              scheduledAt: 1100,
+              endedAt: 1200,
+              updatedAt: 2100,
+              ...(variant.endsWith("loop") ? { reportPath } : {}),
+            },
+          ],
+        });
+        expect(store.get(id)).toEqual(saved);
+      }
+      expect(writes).not.toHaveBeenCalled();
+      expect(updates).not.toHaveBeenCalled();
+      expect(updateRepairStatus).not.toHaveBeenCalled();
+      expect(coordinator.claimIds([id], { now: 2400, leaseId: "duplicate", limit: 1 })).toEqual([]);
+    },
+  );
+
+  it("drops expired ownership and binds only the new lease to the next delegate", () => {
+    const coordinator = new RepairCoordinator(new InMemoryRepairQueueStore());
+    const { id } = coordinator.enqueue({
+      projectId: "demo",
+      projectPath: "/repo/demo",
+      source: "project-recovery",
+      taskFamily: "recovery",
+      fingerprint: "expired",
+      taskId: "original",
+      now: 1000,
+    });
+    coordinator.claimIds([id], { now: 1000, leaseId: "first", limit: 1, leaseMs: 100 });
+    coordinator.markRunning(id, "first", 1000, "old");
+    expect(coordinator.reconcileExpiredLeases(1100)).toBe(1);
+    const expired = coordinator.list()[0];
+    expect(expired).toMatchObject({ status: "retry-wait", attempt: 1 });
+    expect(expired?.workOrderId).toBeUndefined();
+    const now = expired?.nextAttemptAt ?? 0;
+    coordinator.claimIds([id], { now, leaseId: "second", limit: 1 });
+    expect(coordinator.markRunning(id, "first", now, "late")).toBeUndefined();
+    expect(coordinator.markRunning(id, "second", now, "new")).toMatchObject({
+      status: "running",
+      attempt: 1,
+      workOrderId: "new",
+      linkedTaskIds: ["original", "autopilot:old", "autopilot:new"],
+    });
+  });
+
   it("releases a failed delegated recovery immediately instead of waiting for lease expiry", async () => {
     process.env.TCB_STATE_DIR = join(tmpdir(), `project-recovery-failed-${Date.now()}`);
     writeLoopSupervisorWorkOrderState({
@@ -1934,6 +2124,8 @@ describe("project recovery service", () => {
     coordinator.linkTaskIds(queue.id, ["autopilot:failed-recovery"], 1_000);
     coordinator.claimIds([queue.id], { now: 1_001, leaseId: "recovery", limit: 1 });
     coordinator.markRunning(queue.id, "recovery", 1_001);
+    coordinator.attachWorkOrder(queue.id, "failed-recovery", 1_001);
+    coordinator.linkTaskIds(queue.id, ["loop:geo:bug-fix:9"], 1_900);
     const updateRepairStatus = vi.fn();
 
     const result = await reconcileProjectRecoveryArtifacts({
@@ -1967,6 +2159,7 @@ describe("project recovery service", () => {
       status: "pending",
       nextAttemptAt: 2_000,
     });
+    expect(coordinator.list()[0]?.workOrderId).toBeUndefined();
     expect(updateRepairStatus).toHaveBeenCalledWith(
       "loop:geo:bug-fix:8",
       "pending",

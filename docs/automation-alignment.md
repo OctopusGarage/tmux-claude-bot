@@ -2161,7 +2161,13 @@ A failed child or a passing summary without an accepted system gate cannot
 reopen a terminal or exhausted repair, shorten backoff or release a newer lease.
 Check eligibility before writing either ledger or queue. Preserve explicit linked
 success, evidence-based closure corrections and retry of the current failed
-worker. `tests/tasks/project-recovery-service.test.ts` checks repeated observation
+worker. Project recovery binds the dispatched WorkOrder ID when the lease becomes
+running. Admission, artifact reconciliation and direct delegated failure handling
+require the linked failed owner before releasing a running group. Link order and
+repair timestamps cannot identify an owner. Unbound running groups retain their
+lease until authoritative settlement or expiry. See
+`tests/tasks/task-reconciliation.test.ts` for direct failure settlement.
+`tests/tasks/project-recovery-service.test.ts` checks repeated observation
 with a fresh coordinator and records intermediate writes.
 
 Repository review retries persist a result fingerprint per occurrence, attempt

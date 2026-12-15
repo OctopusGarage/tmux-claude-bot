@@ -422,10 +422,25 @@ export class RepairCoordinator {
     }));
   }
 
-  markRunning(id: string, leaseId: string, now: number): RepairQueueRecord | undefined {
+  markRunning(
+    id: string,
+    leaseId: string,
+    now: number,
+    delegatedRunId?: string,
+  ): RepairQueueRecord | undefined {
     const record = this.store.get(id);
     if (record?.leaseId !== leaseId || record.status !== "leased") return undefined;
-    const updated = { ...record, status: "running" as const, updatedAt: now };
+    const updated = {
+      ...record,
+      status: "running" as const,
+      updatedAt: now,
+      ...(delegatedRunId === undefined
+        ? {}
+        : {
+            workOrderId: delegatedRunId,
+            linkedTaskIds: [...new Set([...record.linkedTaskIds, `autopilot:${delegatedRunId}`])],
+          }),
+    };
     this.store.set(id, updated);
     return updated;
   }
@@ -511,6 +526,7 @@ export class RepairCoordinator {
     const record = this.store.get(id);
     if (record === undefined) return undefined;
     const { leaseId: _leaseId, leaseExpiresAt: _leaseExpiresAt, ...withoutLease } = record;
+    if (record.source === "project-recovery") delete withoutLease.workOrderId;
     const updated: RepairQueueRecord = {
       ...withoutLease,
       status: "pending",
@@ -618,6 +634,7 @@ export class RepairCoordinator {
           continue;
         const attempt = record.attempt + 1;
         const { leaseId: _leaseId, leaseExpiresAt: _leaseExpiresAt, ...withoutLease } = record;
+        if (record.source === "project-recovery") delete withoutLease.workOrderId;
         records[id] = {
           ...withoutLease,
           status: attempt >= REPAIR_MAX_ATTEMPTS ? "dead-letter" : "retry-wait",
@@ -668,6 +685,30 @@ export class RepairCoordinator {
     });
     return deleted;
   }
+}
+
+// Historical links and repair timestamps can change during another dispatch.
+export function canReturnFailedRecovery(
+  queue: RepairQueueRecord,
+  failedTaskIds: readonly string[],
+  now: number,
+): boolean {
+  if (
+    isTerminal(queue.status) ||
+    queue.attempt >= REPAIR_MAX_ATTEMPTS ||
+    queue.nextAttemptAt > now ||
+    queue.status === "leased"
+  )
+    return false;
+  if (queue.status !== "running")
+    return (
+      queue.workOrderId === undefined &&
+      queue.leaseId === undefined &&
+      queue.leaseExpiresAt === undefined
+    );
+  if (!queue.workOrderId) return false;
+  const owner = `autopilot:${queue.workOrderId}`;
+  return queue.linkedTaskIds.includes(owner) && failedTaskIds.includes(owner);
 }
 
 function isTerminal(status: RepairQueueStatus): boolean {
