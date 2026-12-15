@@ -134,9 +134,8 @@ import {
 import {
   hasLiveExternalExecution,
   type LoopSupervisorWorkOrderStateStatus,
-  listTerminalLoopSupervisorWorkOrders,
-  listUnfinishedLoopSupervisorWorkOrders,
   readLoopSupervisorWorkOrderRegistry,
+  type UnfinishedLoopSupervisorWorkOrder,
   workOrderStateForResult,
   writeLoopSupervisorWorkOrderState,
 } from "./supervisor-state.js";
@@ -2137,12 +2136,21 @@ function reconcileRepositoryReviewQueueWorkOrders(
   now: number,
   recovery: RepositoryPullRequestRecoveryController,
 ): void {
-  for (const record of listUnfinishedLoopSupervisorWorkOrders()) {
-    if (record.workOrder.task?.kind !== "repository-pull-request-review") continue;
-    const hasActiveWorkerLease = readLoopSupervisorWorkerLeaseState().leases.some(
+  const registry = readLoopSupervisorWorkOrderRegistry();
+  const leases = readLoopSupervisorWorkerLeaseState().leases;
+  const isReview = ({ workOrder, state }: UnfinishedLoopSupervisorWorkOrder) =>
+    workOrder.task?.kind === "repository-pull-request-review" &&
+    state.runId === workOrder.id &&
+    state.projectId === workOrder.projectId &&
+    state.scheduledAt === workOrder.scheduledAt;
+  for (const record of registry.unfinished) {
+    if (!isReview(record)) continue;
+    const hasActiveWorkerLease = leases.some(
       (lease) =>
         lease.status === "active" &&
         lease.workOrderId === record.workOrder.id &&
+        lease.projectId === record.workOrder.projectId &&
+        lease.projectPath === record.workOrder.projectPath &&
         lease.workerSession === record.state.supervisorSession,
     );
     const adopted = queue.adoptRunning(
@@ -2152,6 +2160,7 @@ function reconcileRepositoryReviewQueueWorkOrders(
       now,
       REPOSITORY_REVIEW_QUEUE_LEASE_MS,
       hasActiveWorkerLease,
+      record.workOrder.id,
     );
     if (adopted === null) continue;
     log.info("loop engineering repository review queue adopted active work order", {
@@ -2164,8 +2173,17 @@ function reconcileRepositoryReviewQueueWorkOrders(
       },
     });
   }
-  for (const record of listTerminalLoopSupervisorWorkOrders()) {
-    if (record.workOrder.task?.kind !== "repository-pull-request-review") continue;
+  for (const record of registry.terminal) {
+    if (!isReview(record)) continue;
+    if (
+      leases.some((lease) => lease.status === "active" && lease.workOrderId === record.workOrder.id)
+    )
+      continue;
+    const terminal = {
+      workOrderId: record.workOrder.id,
+      owner: `${process.pid}:${record.state.supervisorSession}`,
+      endedAt: record.state.updatedAt,
+    };
     const resultStatus =
       record.state.resultStatus ?? terminalStateToResultStatus(record.state.status);
     const queueItem = queue
@@ -2219,6 +2237,8 @@ function reconcileRepositoryReviewQueueWorkOrders(
             record.workOrder.scheduledAt,
             now,
             "completed",
+            undefined,
+            terminal,
           )
         : queue.retryOccurrence(
             record.workOrder.projectId,
@@ -2226,6 +2246,7 @@ function reconcileRepositoryReviewQueueWorkOrders(
             now,
             `recovered supervisor work order result: ${resultStatus}`,
             now + retryDelay,
+            terminal,
           );
     if (!settled) continue;
     log.info("loop engineering repository review queue reconciled terminal work order", {

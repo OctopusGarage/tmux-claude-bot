@@ -22,7 +22,7 @@ function hasCollectorDiagnosticEvidence(incident: ResourceIncident): boolean {
       (action) =>
         action.kind === "resource-action" &&
         action.outcome === "failed" &&
-        /^action preparation failed: Error: invalid tmux pane snapshot: row=[1-9]\d* reason=(field-count|empty-session|invalid-pid|unsafe-pid)$/.test(
+        /^action preparation failed: Error: invalid tmux pane snapshot: row=[1-9]\d* reason=(field-count(?: fields=(?:1|3|4\+))?|empty-session|invalid-pid|unsafe-pid)$/.test(
           action.reason,
         ),
     ).length >= 2

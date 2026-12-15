@@ -2756,6 +2756,100 @@ describe("project recovery service", () => {
     );
   });
 
+  it.each([
+    "exact",
+    "foreign-project",
+    "foreign-run",
+    "unaccepted",
+    "live",
+    "other-report",
+  ] as const)(
+    "checks exhausted delegated aliases before retrying a blocked WorkOrder (%s)",
+    async (variant) => {
+      const state = await mkdtemp(join(tmpdir(), "recovery-alias-"));
+      process.env.TCB_STATE_DIR = state;
+      const id = "1000-suite-active-delegate";
+      const dir = join(state, id);
+      await mkdir(dir);
+      const reportPath = join(dir, "supervisor.md");
+      await writeFile(
+        reportPath,
+        "Reconcile source branch divergence before retrying project recovery.",
+      );
+      const artifact = (name: string, value: object) =>
+        writeFile(join(dir, `${name}.json`), JSON.stringify({ projectId: "suite", ...value }));
+      await artifact("work-order", {
+        id,
+        scheduledAt: 1000,
+        task: { kind: "active-delegated-task" },
+      });
+      await artifact("system-gate", {
+        accepted: variant !== "unaccepted",
+        resultStatus: "blocked",
+        workOrderId: variant === "foreign-run" ? "other" : id,
+        projectId: variant === "foreign-project" ? "other" : "suite",
+      });
+      await artifact("supervisor-final-summary", {
+        status: "blocked",
+        actionsTaken: [
+          "Verified the source worktree dev is neither ancestor nor descendant of origin/dev.",
+        ],
+      });
+      const coordinator = new RepairCoordinator(new InMemoryRepairQueueStore());
+      const records = [`autopilot:${id}`, "loop:suite:active-delegated-task:1000"].map(
+        (taskId, i) => ({
+          taskId,
+          source: i ? ("loop-engineering" as const) : ("autopilot-delegate" as const),
+          name: i ? "suite active-delegated-task" : "suite active delegated task",
+          status: "failed" as const,
+          repairStatus: "pending" as const,
+          scheduledAt: 1000,
+          updatedAt: 1500,
+          error: i ? "supervisor-failed" : "active delegation ended with blocked",
+          reportPath: !i && variant === "other-report" ? dir : reportPath,
+        }),
+      );
+      for (const [i, record] of records.entries()) {
+        const row = coordinator.enqueue({
+          projectId: "suite",
+          projectPath: "/repo/suite",
+          source: "project-recovery",
+          taskFamily: record.name,
+          fingerprint: "unknown",
+          taskId: record.taskId,
+          originalAttempt: i ? 1 : 3,
+          now: 2000,
+        });
+        if (i && variant === "live") {
+          coordinator.claimIds([row.id], { now: 2100, leaseId: "owner", limit: 1 });
+          coordinator.markRunning(row.id, "owner", 2100);
+        }
+      }
+      const dispatch = vi.fn(async () => ({ status: "queued" as const, runId: "stub" }));
+      const updateRepairStatus = vi.fn();
+      await runProjectRecoveryPass({
+        now: 5000,
+        records,
+        coordinator,
+        dispatch,
+        updateRepairStatus,
+        config: {
+          projects: [{ id: "suite", name: "Suite", path: "/repo/suite" }],
+          repositories: [],
+          workspaces: [],
+        },
+        canonicalize: (path) => path,
+      });
+      if (variant === "live") expect(updateRepairStatus).not.toHaveBeenCalled();
+      const matched = variant === "exact" || variant === "live";
+      expect(dispatch).toHaveBeenCalledTimes(matched ? 0 : 1);
+      expect(coordinator.list().find((row) => row.attempt === 1)).toMatchObject({
+        status: variant === "exact" ? "dead-letter" : "running",
+        ...(variant === "live" ? { leaseId: "owner" } : {}),
+      });
+    },
+  );
+
   it("returns accepted blocked source-branch divergence to the recovery queue", async () => {
     const runDir = join(tmpdir(), `project-recovery-source-diverged-${Date.now()}`);
     await mkdir(runDir, { recursive: true });

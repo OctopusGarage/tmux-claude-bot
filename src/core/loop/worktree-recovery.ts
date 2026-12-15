@@ -48,6 +48,8 @@ const MAX_INPUT_BYTES = 64 * 1024 * 1024;
 const MAX_RECORD_BYTES = 128 * 1024 * 1024;
 const MAX_ENTRIES = 10_000;
 const MAX_HISTORY_TIPS = 256;
+class HistoryTipLimitError extends Error {}
+
 function limitExceeded(detail: string): never {
   throw new Error(`Recovery archive limit exceeded (${detail}); workspace retained`);
 }
@@ -251,7 +253,10 @@ function preserveCommit(
       ...(history?.reflogTips ?? []),
     ]),
   ];
-  if (objects.length > MAX_HISTORY_TIPS) limitExceeded("more than 256 distinct Git history tips");
+  if (objects.length > MAX_HISTORY_TIPS)
+    throw new HistoryTipLimitError(
+      `Recovery archive limit exceeded (more than ${MAX_HISTORY_TIPS} distinct Git history tips); workspace retained`,
+    );
   if (objects.some((oid) => !/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(oid)))
     throw new Error("Unverified recovery object");
   const root = recoveryRoot();
@@ -589,14 +594,32 @@ export function archiveLoopWorktree(input: RecoveryInput): {
   return archiveWorktree(input, () => safeOwnedWorktreePath(input.worktree));
 }
 
+const historyLimitAt = new Map<string, number>();
+const HISTORY_RECHECK_MS = 15 * 60_000;
+const MAX_COOLDOWNS = 256;
+
 /** Archive only: the caller must prove terminal ownership and process quiescence before deletion. */
-export function archivePrReviewWorktree(input: RecoveryInput & { runDir: string }) {
-  return archiveWorktree(input, () => safePrReviewWorktreePath(input.worktree, input.runDir));
+export function archivePrReviewWorktree(input: RecoveryInput & { runDir: string; now: number }) {
+  const last = historyLimitAt.get(input.worktree);
+  if (last !== undefined && input.now >= last && input.now - last < HISTORY_RECHECK_MS) return null;
+  historyLimitAt.delete(input.worktree);
+  return archiveWorktree(
+    input,
+    () => safePrReviewWorktreePath(input.worktree, input.runDir),
+    () => {
+      if (historyLimitAt.size >= MAX_COOLDOWNS) {
+        const oldest = historyLimitAt.keys().next().value;
+        if (oldest !== undefined) historyLimitAt.delete(oldest);
+      }
+      historyLimitAt.set(input.worktree, input.now);
+    },
+  );
 }
 
 function archiveWorktree(
   input: RecoveryInput,
   ownsPath: () => boolean,
+  onHistoryLimit?: () => void,
 ): {
   path: string;
   verify(allowDetached?: boolean): boolean;
@@ -664,6 +687,7 @@ function archiveWorktree(
     });
     return { path, verify };
   } catch (err) {
+    if (err instanceof HistoryTipLimitError) onHistoryLimit?.();
     log.warn("loop retained worktree because recovery archival failed", {
       err,
       data: { worktree: input.worktree },

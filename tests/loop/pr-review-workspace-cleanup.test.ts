@@ -172,6 +172,34 @@ afterEach(() => {
 });
 
 describe("terminal PR review snapshot cleanup", () => {
+  it("cools down only the over-limit snapshot and retries archival after expiry", async () => {
+    const first = fixture();
+    const second = fixture();
+    let probes = 0;
+    const oversized = (input: LoopGitInvocation) => {
+      if (input.args.includes("--reflog")) {
+        probes++;
+        const tips = Array.from({ length: 257 }, (_, i) => digest(String(i)).slice(0, 40));
+        return { status: 0, stdout: tips.join("\n"), stderr: "" };
+      }
+      return runGit(input);
+    };
+    const scan = async (f: typeof first, elapsed: number) => {
+      process.env.TCB_STATE_DIR = f.root;
+      await reconcileTerminalSupervisorResources({ now: NOW + elapsed, runGit: oversized });
+      expect(existsSync(f.snapshot)).toBe(true);
+      expect(existsSync(join(f.passDir, "workspace-cleanup.json"))).toBe(false);
+    };
+    await scan(first, 1000);
+    expect(probes).toBe(1);
+    await scan(first, 2000);
+    expect(probes).toBe(1);
+    await scan(second, 2000);
+    expect(probes).toBe(2);
+    await scan(first, 1000 + 15 * 60_000);
+    expect(probes).toBe(3);
+  });
+
   it.each(["empty", "nonempty", "symlink"] as const)(
     "accepts only unused real legacy state directories: %s",
     async (kind) => {

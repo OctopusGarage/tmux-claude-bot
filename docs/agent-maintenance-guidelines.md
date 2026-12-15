@@ -582,9 +582,11 @@ credentials or command payloads require their actual configuration/source fix.
 Do not restart the service solely for a transient menu-registration failure.
 
 Resource Guardian bulk pane validation fails closed on every malformed row. Its
-diagnostic contains only a one-based row number and a fixed validation category
-(`field-count`, `empty-session`, `invalid-pid`, or `unsafe-pid`), never session
-names or raw pane output. A valid prefix does not authorize partial attribution.
+diagnostic includes a one-based row number and a fixed validation category
+(`field-count`, `empty-session`, `invalid-pid`, or `unsafe-pid`). Only `field-count`
+adds a bounded tab-separated field count (`fields=1`, `fields=3`, or `fields=4+`).
+Legacy and counted failures share the same diagnostic fingerprint. Never include
+session names, PIDs or raw pane output. A valid prefix does not authorize partial attribution.
 Historical generic snapshot failures need a fresh observation; they do not justify
 relaxing attribution or terminating an unverified process.
 
