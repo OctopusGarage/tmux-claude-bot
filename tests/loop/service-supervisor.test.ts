@@ -4267,6 +4267,116 @@ workspaces:
     );
   });
 
+  it.each(["retry", "completed", "exhausted"] as const)(
+    "settles only the matching adopted review after worker release (%s)",
+    async (outcome) => {
+      const root = mkdtempSync(join(tmpdir(), "adopt-review-"));
+      process.env.TCB_STATE_DIR = root;
+      const configFile = writeRepositoryPrReviewConfig({
+        repoOne: root,
+        repoTwo: join(root, "second"),
+      });
+      const config = parseLoopConfigYaml(readFileSync(configFile, "utf8"));
+      const repository = config.prReview.repositories[0];
+      if (!repository) throw new Error("missing repository");
+      const now = Date.now();
+      const workOrder = buildRepositoryPullRequestReviewWorkOrder({
+        config,
+        repository,
+        scheduledAt: now,
+        runId: "adopt-review",
+      });
+      const supervisorSession = "test-supervisor";
+      const queue = new RepositoryReviewQueue();
+      const { id } = queue.enqueue({
+        repositoryId: repository.id,
+        scheduledAt: now,
+        priority: 1,
+        now,
+      });
+      if (outcome === "exhausted") {
+        for (let i = 0; i < 4; i++) {
+          queue.lease(id, "prior", now, 1000);
+          queue.fail(id, "prior", now, "failed", now);
+        }
+      }
+      const tick = (time: number) =>
+        runLoopServiceTickAsync({
+          configFile,
+          now: time,
+          repositoryReviewOnly: true,
+          schedulerStore: new LoopSchedulerStore(),
+          supervisorSessionNames: [supervisorSession],
+          isSupervisorSessionAvailable: async () => false,
+          runSupervisorTask: async () => {
+            throw new Error("unexpected dispatch");
+          },
+          runCommand: () => {
+            throw new Error("unexpected command");
+          },
+        });
+      const state = { workOrder, supervisorSession };
+      writeLoopSupervisorWorkOrderState({ ...state, status: "in-flight", now });
+      writeLoopSupervisorWorkerLeaseState({
+        leases: [
+          {
+            workerSession: supervisorSession,
+            workOrderId: workOrder.id,
+            projectId: workOrder.projectId,
+            projectPath: workOrder.projectPath,
+            status: "active",
+            leasedAt: now,
+            updatedAt: now,
+          },
+        ],
+      });
+      const current = () =>
+        new RepositoryReviewQueue().list({ all: true }).find((row) => row.id === id);
+      await tick(now);
+      const adopted = current();
+      expect(adopted).toMatchObject({
+        status: "running",
+        attempt: outcome === "exhausted" ? 5 : 1,
+      });
+      const terminal = (time: number) =>
+        writeLoopSupervisorWorkOrderState({
+          ...state,
+          now: time,
+          status: outcome === "completed" ? "completed" : "failed",
+          resultStatus: outcome === "completed" ? "completed" : "invalid-output",
+        });
+      terminal(now + 1);
+      await tick(now + 2);
+      expect(current()).toEqual(adopted);
+      writeLoopSupervisorWorkerLeaseState({ leases: [] });
+      terminal(now - 1);
+      await tick(now + 3);
+      expect(current()).toEqual(adopted);
+      terminal(now + 4);
+      await tick(now + 5);
+      const settled = current();
+      expect(settled).toMatchObject({
+        status:
+          outcome === "completed"
+            ? "completed"
+            : outcome === "retry"
+              ? "retry-wait"
+              : "dead-letter",
+        attempt: adopted?.attempt,
+      });
+      expect(settled?.leaseOwner).toBeUndefined();
+      if (outcome === "retry") {
+        const due = now + 5 + 15 * 60_000;
+        expect(settled?.nextAttemptAt).toBe(due);
+        const restarted = new RepositoryReviewQueue();
+        expect(restarted.listReady(due).some((row) => row.id === id)).toBe(true);
+        expect(restarted.lease(id, adopted?.leaseOwner ?? "", due, 60_000)?.attempt).toBe(2);
+        await tick(due + 1);
+        expect(current()).toMatchObject({ status: "leased", attempt: 2 });
+      }
+    },
+  );
+
   it("dispatches an independent queued review beyond an active conflicting prefix", async () => {
     process.env.TCB_STATE_DIR = mkdtempSync(join(tmpdir(), "tcb-loop-service-supervisor-state-"));
     const repoOne = mkdtempSync(join(tmpdir(), "tcb-loop-repo-one-"));

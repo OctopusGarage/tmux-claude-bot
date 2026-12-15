@@ -142,6 +142,7 @@ describe("repository review queue", () => {
         200,
         1_000,
         true,
+        "review",
       ),
     ).toMatchObject({
       id: created.id,
@@ -150,6 +151,35 @@ describe("repository review queue", () => {
       attempt: 1,
     });
     expect(store.listReady(200)).toEqual([]);
+  });
+
+  it("isolates adopted results from foreign and subsequent leases on the same session", () => {
+    const store = queue();
+    const { id } = store.enqueue(item());
+    const owner = "supervisor";
+    const result = { workOrderId: "review", owner, endedAt: 210 };
+    store.adoptRunning("repo-prs", 100, owner, 200, 1000, true, "review");
+    for (const stale of [
+      { ...result, owner: "other" },
+      { ...result, workOrderId: "other" },
+    ]) {
+      expect(store.retryOccurrence("repo-prs", 100, 210, "failure", 300, stale)).toBe(false);
+      expect(store.completeOccurrence("repo-prs", 100, 210, "completed", undefined, stale)).toBe(
+        false,
+      );
+    }
+    expect(store.completeOccurrence("repo-prs", 100, 210, "blocked")).toBe(false);
+    expect(store.retryOccurrence("repo-prs", 100, 210, "failure", 300, result)).toBe(true);
+    expect(store.deferUntil(id, 220, 400, "quiet")).toBe(true);
+    expect(store.retryOccurrence("repo-prs", 100, 230, "failure", 500, result)).toBe(false);
+    expect(store.lease(id, owner, 400, 1000)?.attempt).toBe(2);
+    expect(store.markRunning(id, owner, 400)?.adoptedWorkOrderId).toBeUndefined();
+    const replay = { ...result, endedAt: 410 };
+    expect(store.retryOccurrence("repo-prs", 100, 410, "failure", 500, replay)).toBe(false);
+    expect(store.completeOccurrence("repo-prs", 100, 410, "completed", undefined, replay)).toBe(
+      false,
+    );
+    expect(store.complete(id, owner, 420, "completed")).toBe(true);
   });
 
   it("does not mark a recovered occurrence running without its matching active worker lease", () => {
@@ -164,6 +194,7 @@ describe("repository review queue", () => {
         200,
         1_000,
         false,
+        "review",
       ),
     ).toBeNull();
     expect(store.listReady(200)).toEqual([

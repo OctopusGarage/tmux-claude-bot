@@ -2153,7 +2153,10 @@ is in `tests/command/context-reset.test.ts`.
 
 Repository review retries persist a result fingerprint per occurrence, attempt
 and retry epoch. Admission deferrals can change the displayed reason without
-allowing replay to shorten the deadline or displace a lease.
+allowing replay to shorten the deadline or displace a lease. After restart,
+only a matching WorkOrder and supervisor owner can settle an adopted review
+once the active worker lease is gone. Ignore results predating adoption.
+Failures use the existing backoff and attempt limit.
 
 An exhausted original project recovery also stops its failed Loop or Autopilot
 alias when both ledger IDs, schedule, report, project, active delegation WorkOrder,

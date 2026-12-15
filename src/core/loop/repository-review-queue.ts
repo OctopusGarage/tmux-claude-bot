@@ -25,6 +25,7 @@ export type RepositoryReviewQueueItem = {
   updatedAt: number;
   nextAttemptAt: number;
   leaseOwner?: string;
+  adoptedWorkOrderId?: string;
   leaseUntil?: number;
   lastError?: string;
   retryEpoch?: number;
@@ -56,6 +57,17 @@ function resultKey(item: RepositoryReviewQueueItem, error: string): string {
   return createHash("sha256")
     .update(JSON.stringify([item.retryEpoch ?? 0, item.attempt, error]))
     .digest("hex");
+}
+
+type TerminalReview = { workOrderId: string; owner: string; endedAt: number };
+
+function matchesAdoption(item: RepositoryReviewQueueItem, terminal: TerminalReview): boolean {
+  return (
+    item.status === "running" &&
+    item.adoptedWorkOrderId === terminal.workOrderId &&
+    item.leaseOwner === terminal.owner &&
+    terminal.endedAt >= item.updatedAt
+  );
 }
 
 export class RepositoryReviewQueue {
@@ -168,13 +180,18 @@ export class RepositoryReviewQueue {
     now: number,
     leaseMs: number,
     hasActiveWorkerLease: boolean,
+    workOrderId: string,
   ): RepositoryReviewQueueItem | null {
     if (!hasActiveWorkerLease) return null;
     const id = queueId(repositoryId, scheduledAt);
     const existing = this.items.get(id);
-    if (existing?.status === "running" && existing.leaseOwner === owner) return existing;
+    if (existing?.status === "running" && existing.leaseOwner === owner)
+      return existing.adoptedWorkOrderId === workOrderId ? existing : null;
     const leased = this.lease(id, owner, now, leaseMs);
-    return leased === null ? null : this.markRunning(id, owner, now);
+    if (leased === null) return null;
+    const adopted = { ...leased, status: "running" as const, adoptedWorkOrderId: workOrderId };
+    this.items.set(id, adopted);
+    return adopted;
   }
 
   retryOccurrence(
@@ -183,10 +200,13 @@ export class RepositoryReviewQueue {
     now: number,
     error: string,
     nextAttemptAt: number,
+    terminal?: TerminalReview,
   ): boolean {
     this.deadLetterExhausted(now);
     const id = queueId(repositoryId, scheduledAt);
     const item = this.items.get(id);
+    if (item && terminal && matchesAdoption(item, terminal))
+      return this.fail(id, terminal.owner, now, error, nextAttemptAt);
     if (
       item === undefined ||
       (item.status !== "pending" && item.status !== "retry-wait") ||
@@ -217,10 +237,14 @@ export class RepositoryReviewQueue {
     now: number,
     status: "completed" | "blocked" | "manual-review",
     error?: string,
+    result?: TerminalReview,
   ): boolean {
     const id = queueId(repositoryId, scheduledAt);
     const item = this.items.get(id);
-    if (item === undefined || isTerminal(item.status)) return false;
+    if (item && result && matchesAdoption(item, result))
+      return this.complete(id, result.owner, now, status, error);
+    if (item === undefined || (item.status !== "pending" && item.status !== "retry-wait"))
+      return false;
     const terminal: RepositoryReviewQueueItem = {
       ...item,
       status,
@@ -327,6 +351,8 @@ export class RepositoryReviewQueue {
       nextAttemptAt: item.attempt >= REPOSITORY_REVIEW_MAX_ATTEMPTS ? now : nextAttemptAt,
       lastError: error,
     };
+    if (item.adoptedWorkOrderId !== undefined) retrying.reconciledResult = resultKey(item, error);
+    delete retrying.adoptedWorkOrderId;
     delete retrying.leaseOwner;
     delete retrying.leaseUntil;
     this.items.set(id, retrying);
@@ -438,6 +464,7 @@ export class RepositoryReviewQueue {
       updatedAt: now,
       ...(error === undefined ? {} : { lastError: error }),
     };
+    delete terminal.adoptedWorkOrderId;
     delete terminal.leaseOwner;
     delete terminal.leaseUntil;
     this.items.set(id, terminal);
@@ -460,6 +487,7 @@ export class RepositoryReviewQueue {
         nextAttemptAt: now,
         lastError: item.lastError ?? "repository review lease expired",
       };
+      delete recovered.adoptedWorkOrderId;
       delete recovered.leaseOwner;
       delete recovered.leaseUntil;
       this.items.set(item.id, recovered);
