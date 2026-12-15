@@ -286,6 +286,22 @@ describe("selectResourceRepairCandidate", () => {
     expect(coordinator.list()[0]).toMatchObject({ status: "running", attempt: 1 });
   });
 
+  it.each(["1", "3", "4+", "0", "2", "5", "1 extra"])(
+    "recognizes only bounded field-count evidence alongside legacy evidence (%s)",
+    (fields) => {
+      const incident = collectorIncident();
+      const mixed = {
+        ...incident,
+        actions: incident.actions.map((action, i) =>
+          i === 0 ? action : { ...action, reason: `${action.reason} fields=${fields}` },
+        ),
+      };
+      expect(selectResourceRepairCandidate([mixed]) !== undefined).toBe(
+        ["1", "3", "4+"].includes(fields),
+      );
+    },
+  );
+
   it("does not turn generic preparation failures or active incidents into diagnostic authority", () => {
     const incident = collectorIncident();
     const { endedAt: _, ...active } = incident;

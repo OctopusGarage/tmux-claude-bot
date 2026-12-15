@@ -28,6 +28,7 @@ export type RepositoryReviewQueueItem = {
   leaseUntil?: number;
   lastError?: string;
   retryEpoch?: number;
+  reconciledResult?: string;
   migration?: {
     previousStatus: "manual-review" | "dead-letter";
     previousAttempt: number;
@@ -49,6 +50,12 @@ function queueId(repositoryId: string, scheduledAt: number): string {
     .digest("hex")
     .slice(0, 16);
   return `repository-pr-review-${digest}`;
+}
+
+function resultKey(item: RepositoryReviewQueueItem, error: string): string {
+  return createHash("sha256")
+    .update(JSON.stringify([item.retryEpoch ?? 0, item.attempt, error]))
+    .digest("hex");
 }
 
 export class RepositoryReviewQueue {
@@ -182,20 +189,24 @@ export class RepositoryReviewQueue {
     const item = this.items.get(id);
     if (
       item === undefined ||
-      isTerminal(item.status) ||
+      (item.status !== "pending" && item.status !== "retry-wait") ||
+      item.reconciledResult === resultKey(item, error) ||
       (item.status === "retry-wait" && item.lastError === error)
     ) {
       return false;
     }
+    // Older deferred rows may have already lost their original result.
+    const keepDeferral =
+      item.nextAttemptAt > nextAttemptAt &&
+      item.lastError?.startsWith("automation admission deferred:");
     const retrying: RepositoryReviewQueueItem = {
       ...item,
-      status: item.attempt >= REPOSITORY_REVIEW_MAX_ATTEMPTS ? "dead-letter" : "retry-wait",
+      status: "retry-wait",
+      reconciledResult: resultKey(item, error),
       updatedAt: now,
-      nextAttemptAt: item.attempt >= REPOSITORY_REVIEW_MAX_ATTEMPTS ? now : nextAttemptAt,
-      lastError: error,
+      nextAttemptAt: Math.max(item.nextAttemptAt, nextAttemptAt),
+      ...(!keepDeferral && { lastError: error }),
     };
-    delete retrying.leaseOwner;
-    delete retrying.leaseUntil;
     this.items.set(id, retrying);
     return true;
   }

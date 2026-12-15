@@ -1828,7 +1828,10 @@ The execution-worktree ownership allowlist remains unchanged. Active locks,
 worker turns, retained leases, quarantine, mismatched identities, live same-user
 open-file/cwd references and unavailable process proof all retain the snapshot.
 Archive or final identity verification failures retain it for a later normal
-reconciliation attempt; no independent age-based sweep owns review artifacts.
+reconciliation attempt. No independent age-based sweep owns review artifacts.
+Only the 256-tip archive limit suppresses repeated archival and warnings for
+that review snapshot for 15 minutes. The process tracks at most 256 paths.
+Restart or eviction allows a fresh attempt with all ownership checks intact.
 
 Native system verification and external task preflight/host checks share the same explicit WorkOrder environment. The bot overlays task identity, the isolated project path, bot root, target score and round limit on the inherited subprocess environment without modifying global environment variables or rewriting configured checks.
 
@@ -2012,9 +2015,11 @@ identical failures use DEBUG after the first WARN. Regression coverage lives in
 notification tests. No command catalog or owner routing changes.
 
 Resource Guardian bulk pane validation fails closed on every malformed row. Its
-diagnostic contains only a one-based row number and a fixed validation category
-(`field-count`, `empty-session`, `invalid-pid`, or `unsafe-pid`), never session
-names or raw pane output. A valid prefix does not authorize partial attribution.
+diagnostic includes a one-based row number and a fixed validation category
+(`field-count`, `empty-session`, `invalid-pid`, or `unsafe-pid`). Only `field-count`
+adds a bounded tab-separated field count (`fields=1`, `fields=3`, or `fields=4+`).
+Legacy and counted failures share the same diagnostic fingerprint. Never include
+session names, PIDs or raw pane output. A valid prefix does not authorize partial attribution.
 Historical generic snapshot failures need a fresh observation; they do not justify
 relaxing attribution or terminating an unverified process.
 
@@ -2143,6 +2148,20 @@ binding. Ordinary user resets do not emit automation warnings. This evidence
 supports the next investigation; a reason code alone never authorizes replay,
 input clearing, process termination or successful recovery. Regression coverage
 is in `tests/command/context-reset.test.ts`.
+
+### Recovery across repeated observations
+
+Repository review retries persist a result fingerprint per occurrence, attempt
+and retry epoch. Admission deferrals can change the displayed reason without
+allowing replay to shorten the deadline or displace a lease.
+
+An exhausted original project recovery also stops its failed Loop or Autopilot
+alias when both ledger IDs, schedule, report, project, active delegation WorkOrder,
+blocked summary and accepted blocked system gate agree. Preserve live leases and
+independent original budgets. A timestamp alone cannot establish identity.
+See `tests/loop/repository-review-queue.test.ts`,
+`tests/loop/pr-review-workspace-cleanup.test.ts` and
+`tests/tasks/project-recovery-service.test.ts`.
 
 ### Structured repository review retry recovery
 

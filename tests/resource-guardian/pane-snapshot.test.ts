@@ -31,8 +31,11 @@ describe("bulk pane snapshot", () => {
   });
 
   it.each([
-    ["private-session", "field-count"],
-    ["private-session\t10\textra-secret", "field-count"],
+    ["private-session", "field-count fields=1"],
+    ["private-session\\t12345", "field-count fields=1"],
+    ["private-session__TCB_SEP__12345", "field-count fields=1"],
+    [`private-session${"\t".repeat(100)}`, "field-count fields=4+"],
+    ["private-session\t10\textra-secret", "field-count fields=3"],
     ["\t10", "empty-session"],
     ["private-session\t-1", "invalid-pid"],
     ["private-session\t9007199254740992", "unsafe-pid"],

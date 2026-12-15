@@ -198,12 +198,27 @@ export async function runProjectRecoveryPass(input: {
       result.waitingExternal++;
       continue;
     }
-    if (classification.classification === "dead-letter") {
+    const run = artifact?.acceptedBlockedRun;
+    const exhaustedAlias =
+      classification.classification === "retryable" &&
+      run !== undefined &&
+      run.projectId === target.id &&
+      exhaustedDelegationBudget(record, run, input.allRecords ?? input.records, input.coordinator);
+    if (exhaustedAlias) {
+      const active = input.coordinator.findOpenProjectRecovery(target.id);
+      if (active?.status === "leased" || active?.status === "running") {
+        result.deferred++;
+        continue;
+      }
+    }
+    if (classification.classification === "dead-letter" || exhaustedAlias) {
       exhaustedTasks.set(record.taskId, record);
       input.updateRepairStatus(
         record.taskId,
         "blocked",
-        `Recovery classification: ${classification.reason}`,
+        exhaustedAlias
+          ? "Recovery classification: accepted blocked WorkOrder exhausted its original retry budget"
+          : `Recovery classification: ${classification.reason}`,
       );
       result.deadLetter++;
       continue;
@@ -1468,7 +1483,39 @@ function hasPreciseBotRetryableEvidence(evidence: string): boolean {
   );
 }
 
+type AcceptedBlockedRun = { id: string; projectId: string; scheduledAt: number };
+
+function exhaustedDelegationBudget(
+  record: RecoveryRecord,
+  run: AcceptedBlockedRun,
+  records: readonly ScheduledTaskRecord[],
+  coordinator: RepairCoordinator,
+): boolean {
+  const autopilot = `autopilot:${run.id}`;
+  const loop = `loop:${run.projectId}:active-delegated-task:${run.scheduledAt}`;
+  const matches = (row: ScheduledTaskRecord) =>
+    row.status === "failed" &&
+    row.reportPath === record.reportPath &&
+    row.scheduledAt === run.scheduledAt &&
+    ((row.source === "autopilot-delegate" && row.taskId === autopilot) ||
+      (row.source === "loop-engineering" && row.taskId === loop));
+  if (!matches(record) || !records.some((row) => row.taskId !== record.taskId && matches(row)))
+    return false;
+  // A recovery child linked to another original does not own that original's budget.
+  return coordinator
+    .list()
+    .some(
+      (row) =>
+        row.source === "project-recovery" &&
+        row.projectId === run.projectId &&
+        row.status === "dead-letter" &&
+        row.attempt >= REPAIR_MAX_ATTEMPTS &&
+        (row.linkedTaskIds[0] === autopilot || row.linkedTaskIds[0] === loop),
+    );
+}
+
 function readRecoveryArtifact(reportPath: string): {
+  acceptedBlockedRun?: AcceptedBlockedRun;
   artifactText?: string;
   targetIds: string[];
   repositoryReviewRetry?: boolean;
@@ -1478,6 +1525,7 @@ function readRecoveryArtifact(reportPath: string): {
     reportPath.endsWith(".md") || reportPath.endsWith(".json") ? dirname(reportPath) : reportPath;
   const workOrderPath = join(basePath, "work-order.json");
   const targetIds: string[] = [];
+  let acceptedBlockedRun: AcceptedBlockedRun | undefined;
   let repositoryReviewRetry = false;
   let dashboardValidationRetry = false;
   try {
@@ -1491,6 +1539,24 @@ function readRecoveryArtifact(reportPath: string): {
     }
     const summary = readJson(join(basePath, "supervisor-final-summary.json"));
     const gate = readJson(join(basePath, "system-gate.json"));
+    if (
+      workOrder.task?.kind === "active-delegated-task" &&
+      workOrder.id === basename(basePath) &&
+      typeof workOrder.projectId === "string" &&
+      Number.isSafeInteger(workOrder.scheduledAt) &&
+      summary?.status === "blocked" &&
+      summary.projectId === workOrder.projectId &&
+      gate?.accepted === true &&
+      gate.resultStatus === "blocked" &&
+      gate.projectId === workOrder.projectId &&
+      gate.workOrderId === workOrder.id
+    ) {
+      acceptedBlockedRun = {
+        id: workOrder.id,
+        projectId: workOrder.projectId,
+        scheduledAt: workOrder.scheduledAt,
+      };
+    }
     dashboardValidationRetry =
       summary !== undefined &&
       summary.projectId === workOrder.projectId &&
@@ -1534,6 +1600,7 @@ function readRecoveryArtifact(reportPath: string): {
     });
   return {
     targetIds,
+    ...(acceptedBlockedRun === undefined ? {} : { acceptedBlockedRun }),
     ...(repositoryReviewRetry ? { repositoryReviewRetry: true } : {}),
     ...(dashboardValidationRetry ? { dashboardValidationRetry: true } : {}),
     ...(evidence.length === 0 ? {} : { artifactText: evidence.join("\n").slice(0, 32_000) }),

@@ -225,6 +225,30 @@ describe("repository review queue", () => {
     expect(store.listReady(500)).toHaveLength(1);
   });
 
+  it.each(["deferReady", "deferUntil"] as const)(
+    "keeps %s across restart and replay but accepts a new attempt",
+    (defer) => {
+      const store = queue();
+      const { id } = store.enqueue(item({ repositoryId: "repo" }));
+      const error = "recovered supervisor work order result: invalid-output";
+      expect(store.retryOccurrence("repo", 100, 110, error, 200)).toBe(true);
+      expect(store[defer](id, 200, 900, "quiet")).toBe(true);
+      const restarted = new RepositoryReviewQueue();
+      expect(restarted.retryOccurrence("repo", 100, 210, error, 300)).toBe(false);
+      expect(restarted.list()[0]).toMatchObject({
+        updatedAt: 200,
+        nextAttemptAt: 900,
+        lastError: "quiet",
+        attempt: 0,
+      });
+      expect(restarted.lease(id, "owner", 900, 100)?.attempt).toBe(1);
+      expect(restarted.retryOccurrence("repo", 100, 901, error, 910)).toBe(false);
+      expect(restarted.fail(id, "owner", 902, "new failure", 950)).toBe(true);
+      expect(restarted.retryOccurrence("repo", 100, 903, error, 990)).toBe(true);
+      expect(restarted.listReady(990)[0]).toMatchObject({ attempt: 1, nextAttemptAt: 990 });
+    },
+  );
+
   it("retries transient failures with backoff and supports terminal decisions", () => {
     const store = queue();
     const failed = store.enqueue(item({ repositoryId: "retry" }));
@@ -257,6 +281,7 @@ describe("repository review queue", () => {
       attempt: 5,
       lastError: "worker setup failed",
     });
+    expect(store.retryOccurrence("persistent-failure", 100, now, "replay", now)).toBe(false);
     expect(store.listReady(now + 1_000)).toEqual([]);
   });
 
@@ -357,6 +382,7 @@ describe("repository review queue", () => {
   it("reopens a false terminal occurrence with a fresh bounded retry epoch", () => {
     const store = queue();
     const created = store.enqueue(item({ repositoryId: "false-manual" }));
+    expect(store.retryOccurrence("false-manual", 100, 100, "retry", 100)).toBe(true);
     store.lease(created.id, "worker", 100, 50);
     store.manualReview(created.id, "worker", 110, "prose-only permission claim");
 
@@ -380,6 +406,7 @@ describe("repository review queue", () => {
         },
       }),
     ]);
+    expect(store.retryOccurrence("false-manual", 100, 201, "retry", 250)).toBe(true);
     expect(store.reopenTerminal(created.id, { now: 300, reason: "must not migrate twice" })).toBe(
       false,
     );

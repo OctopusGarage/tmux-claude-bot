@@ -598,12 +598,8 @@ describe("runLoopServiceTickAsync supervised routing", () => {
       priority: 1000,
       now,
     });
-    queue.deferReady(
-      duringClosure.id,
-      now,
-      now + 10 * 60_000,
-      "recovered supervisor work order result: invalid-output",
-    );
+    const result = "recovered supervisor work order result: invalid-output";
+    queue.retryOccurrence(duringClosure.repositoryId, now, now, result, now + 10 * 60_000);
     queue.deferReady(
       afterClosure.id,
       now,
@@ -620,6 +616,9 @@ describe("runLoopServiceTickAsync supervised routing", () => {
       }),
     ).toBe(1);
 
+    expect(
+      queue.retryOccurrence(duringClosure.repositoryId, now, now + 1, result, now + 60_000),
+    ).toBe(false);
     expect(queue.list({ all: true })).toEqual([
       expect.objectContaining({
         id: duringClosure.id,

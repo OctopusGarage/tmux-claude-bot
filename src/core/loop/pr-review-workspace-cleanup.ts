@@ -282,6 +282,7 @@ export function cleanupTerminalPrReviewWorktrees(input: {
             )
               continue;
             const archive = archivePrReviewWorktree({
+              now: input.now,
               worktree,
               runDir,
               workOrderId: passData.snapshot.id,

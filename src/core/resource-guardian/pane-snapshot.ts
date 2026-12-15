@@ -29,10 +29,10 @@ export function createBulkPaneSnapshotProbe(
       const match = line.match(/^([^\t]+)\t([1-9]\d*)$/);
       const pid = Number(match?.[2]);
       if (!match?.[1] || !Number.isSafeInteger(pid)) {
-        const fields = line.split("\t");
+        const fields = line.split("\t", 4);
         const reason =
           fields.length !== 2
-            ? "field-count"
+            ? `field-count fields=${fields.length === 4 ? "4+" : fields.length}`
             : fields[0] === ""
               ? "empty-session"
               : !/^[1-9]\d*$/.test(fields[1] ?? "")
