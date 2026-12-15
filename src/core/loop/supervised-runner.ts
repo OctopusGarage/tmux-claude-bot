@@ -85,6 +85,7 @@ export type LoopSupervisedRunResult = (
   finalSummaryRecovery?: "disabled";
   finalSummaryFreshness?: FinalSummaryFreshness;
   initialCodexLaunchRefusal?: true;
+  initialResetUnconsumed?: true;
   executionOwnership?: "quarantined";
 };
 
@@ -254,6 +255,14 @@ export async function runLoopSupervisedProjectAsync(
     };
   }
 
+  // Capture queue evidence before pending consumption also disables summary recovery.
+  const initialResetUnconsumed =
+    input.workOrder.task?.kind === "active-delegated-task" &&
+    (input.resetBeforeWorkOrder === "compact" || input.resetBeforeWorkOrder === "clear") &&
+    freshness.dispatchAttempts === 1 &&
+    freshness.pendingConsumption &&
+    result.status === "dispatch-failed" &&
+    result.finalSummaryRecovery !== "disabled";
   const initialRefusal =
     freshness.dispatchAttempts === 1 &&
     !freshness.pendingConsumption &&
@@ -262,6 +271,7 @@ export async function runLoopSupervisedProjectAsync(
     matchesCodexLaunchRefusal(result);
   return {
     ...result,
+    ...(initialResetUnconsumed ? { initialResetUnconsumed: true as const } : {}),
     ...(initialRefusal ? { initialCodexLaunchRefusal: true as const } : {}),
     finalSummaryFreshness: { ...freshness.current },
     ...(freshness.pendingConsumption ? { finalSummaryRecovery: "disabled" as const } : {}),

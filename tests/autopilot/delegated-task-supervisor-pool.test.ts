@@ -60,6 +60,7 @@ vi.mock("../../src/core/loop/supervisor-session.js", async (importOriginal) => {
   };
 });
 
+const resetDeadline = "Agent context reset readiness deadline exhausted";
 const grantRefusal = "Codex live transcript unavailable and no fresh launch grant";
 const originalStateDir = process.env.TCB_STATE_DIR;
 
@@ -1393,6 +1394,15 @@ workspaces:
   });
 
   it.each([
+    { transport: "compact", output: resetDeadline, recovery: "ensure" },
+    { transport: "compact", output: resetDeadline, recovery: "ensure", persistent: true },
+    {
+      transport: "compact",
+      output: `${resetDeadline}; ownership changed`,
+      recovery: "none",
+      persistent: true,
+    },
+    { transport: "reject", output: resetDeadline, recovery: "none", persistent: true },
     { transport: "reject", output: grantRefusal, recovery: "none", persistent: true, late: true },
     { transport: "reject", output: grantRefusal, recovery: "ensure" },
     { transport: "reject", output: grantRefusal, recovery: "ensure", persistent: true },
@@ -1429,11 +1439,17 @@ workspaces:
       const d = deps(1);
       d.bridge = { hasSession: vi.fn(async () => true) } as unknown as HandlerDeps["bridge"];
       d.notifications = { notify } as unknown as HandlerDeps["notifications"];
+      let compactDispatches = 0;
       let textDispatches = 0;
       d.queue = {
         cancelQueued: vi.fn(),
         enqueue: vi.fn((message: any) => {
-          if (message.action !== "text") {
+          if (message.action === "compact") {
+            compactDispatches += 1;
+            if (transport === "compact" && (persistent || compactDispatches === 1)) {
+              queueMicrotask(() => message.reject(new Error(output)));
+              return "queued";
+            }
             message.resolve("compacted");
             return "queued";
           }
@@ -1443,7 +1459,7 @@ workspaces:
             queueMicrotask(() => message.resolve("partial work"));
             return "queued";
           }
-          if (persistent || textDispatches === 1) {
+          if (transport !== "compact" && (persistent || textDispatches === 1)) {
             queueMicrotask(() =>
               transport === "reject" ? message.reject(new Error(output)) : message.resolve(output),
             );
@@ -1502,7 +1518,12 @@ workspaces:
 
       expect(startLoopSupervisor).toHaveBeenCalledTimes(recovery === "ensure" ? 2 : 1);
       expect(restartLoopSupervisor).toHaveBeenCalledTimes(recovery === "restart" ? 1 : 0);
-      expect(textDispatches).toBe(recovery === "none" && !late ? 1 : 2);
+      if (transport === "compact") {
+        expect(compactDispatches).toBe(recovery === "ensure" ? 2 : 1);
+        expect(textDispatches).toBe(persistent ? 0 : 1);
+      } else {
+        expect(textDispatches).toBe(recovery === "none" && !late ? 1 : 2);
+      }
       expect(JSON.parse(readFileSync(join(result.reportDir, "system-gate.json"), "utf8"))).toEqual(
         expect.objectContaining({
           workOrderId: result.runId,
