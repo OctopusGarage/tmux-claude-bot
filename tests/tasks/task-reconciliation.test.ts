@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   readLoopSupervisorWorkerLeaseState,
   writeLoopSupervisorWorkerLeaseState,
@@ -101,6 +101,7 @@ describe("autopilot delegated task reconciliation", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     const stateDir = process.env.TCB_STATE_DIR;
     if (stateDir !== undefined) rmSync(stateDir, { recursive: true, force: true });
     if (originalStateDir === undefined) delete process.env.TCB_STATE_DIR;
@@ -394,6 +395,42 @@ describe("autopilot delegated task reconciliation", () => {
       true,
     );
   });
+
+  it.each(["new", "unbound", "current"])(
+    "checks project recovery owner %s on delegated failure",
+    async (owner) => {
+      vi.useFakeTimers({ now: 6 });
+      const runId = arrangeTerminalRun("failed", false);
+      const ledger = new DailyTaskLedger();
+      ledger.expect({ taskId: "original", source: "daily-audit", name: "audit", scheduledAt: 1 });
+      ledger.fail("original", { endedAt: 2, error: "dispatch-failed" });
+      ledger.markRepairStatus("original", { repairStatus: "running", updatedAt: 3 });
+      startLedger(runId);
+      const coordinator = new RepairCoordinator();
+      const { id } = coordinator.enqueue({
+        projectId: "tmux-claude-bot",
+        projectPath: "/repo/demo",
+        source: "project-recovery",
+        taskFamily: "audit",
+        fingerprint: "dispatch-failed",
+        taskId: "original",
+        now: 1,
+      });
+      coordinator.claimIds([id], { now: 3, leaseId: "live", limit: 1 });
+      coordinator.markRunning(id, "live", 3);
+      if (owner !== "unbound")
+        coordinator.attachWorkOrder(id, owner === "current" ? runId : owner, 3);
+      coordinator.linkTaskIds(id, ["autopilot:new", `autopilot:${runId}`], 4);
+      await reconcileAutopilotDelegatedTasks({ now: 6, ledger });
+      const expected = owner === "current" ? "pending" : "running";
+      expect(coordinator.list()[0]?.status).toBe(expected);
+      if (owner === "current")
+        expect(new RepairCoordinator().list()[0]?.recoveryRelease).toEqual({ workOrderId: runId });
+      expect(ledger.listAll().find((record) => record.taskId === "original")?.repairStatus).toBe(
+        expected,
+      );
+    },
+  );
 
   it("propagates a delegated repair success to its original failed task", async () => {
     const runId = arrangeTerminalRun("completed", true);

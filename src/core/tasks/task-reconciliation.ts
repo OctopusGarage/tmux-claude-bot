@@ -16,7 +16,7 @@ import {
   type LoopSupervisorFinalSummary,
   parseSupervisorFinalSummaryFile,
 } from "../loop/work-order.js";
-import { RepairCoordinator } from "./repair-coordinator.js";
+import { canReturnFailedRecovery, RepairCoordinator } from "./repair-coordinator.js";
 import { DailyTaskLedger } from "./task-ledger.js";
 
 export type AutopilotDelegatedTaskReconciliation = {
@@ -384,6 +384,12 @@ function reconcileDelegatedRepairQueue(input: {
   for (const queueRecord of input.coordinator.list()) {
     if (input.succeeded && queueRecord.source === "system-self-heal") continue;
     if (!queueRecord.linkedTaskIds.includes(input.delegatedTaskId)) continue;
+    if (
+      !input.succeeded &&
+      queueRecord.source === "project-recovery" &&
+      !canReturnFailedRecovery(queueRecord, [input.delegatedTaskId], input.now)
+    )
+      continue;
     const originals = queueRecord.linkedTaskIds
       .filter((taskId) => taskId !== input.delegatedTaskId)
       .map((taskId) => input.ledger.listAll().find((record) => record.taskId === taskId))

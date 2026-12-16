@@ -32,6 +32,8 @@ export type RepairQueueRecord = {
   leaseExpiresAt?: number;
   workOrderId?: string;
   settledRecoveryTaskIds?: string[];
+  // A detached execution can receive late evidence until its retry has been charged.
+  recoveryRelease?: { workOrderId: string } | { chargedTaskId: string | null };
 };
 
 export type RepairQueueStore = {
@@ -422,10 +424,25 @@ export class RepairCoordinator {
     }));
   }
 
-  markRunning(id: string, leaseId: string, now: number): RepairQueueRecord | undefined {
+  markRunning(
+    id: string,
+    leaseId: string,
+    now: number,
+    delegatedRunId?: string,
+  ): RepairQueueRecord | undefined {
     const record = this.store.get(id);
     if (record?.leaseId !== leaseId || record.status !== "leased") return undefined;
-    const updated = { ...record, status: "running" as const, updatedAt: now };
+    const updated = {
+      ...record,
+      status: "running" as const,
+      updatedAt: now,
+      ...(delegatedRunId === undefined
+        ? {}
+        : {
+            workOrderId: delegatedRunId,
+            linkedTaskIds: [...new Set([...record.linkedTaskIds, `autopilot:${delegatedRunId}`])],
+          }),
+    };
     this.store.set(id, updated);
     return updated;
   }
@@ -479,6 +496,7 @@ export class RepairCoordinator {
       if (
         settledTaskId !== undefined &&
         (isTerminal(record.status) ||
+          !canSettleRecoveryArtifact(record, settledTaskId, now, expectedWorkOrderId) ||
           record.settledRecoveryTaskIds?.includes(settledTaskId) ||
           (record.workOrderId !== undefined && record.workOrderId !== expectedWorkOrderId) ||
           record.status === "leased")
@@ -491,6 +509,9 @@ export class RepairCoordinator {
         : withoutLease;
       updated = {
         ...retryBase,
+        ...(record.source === "project-recovery"
+          ? { recoveryRelease: { chargedTaskId: settledTaskId ?? null } }
+          : {}),
         ...(settledTaskId === undefined
           ? {}
           : {
@@ -511,6 +532,11 @@ export class RepairCoordinator {
     const record = this.store.get(id);
     if (record === undefined) return undefined;
     const { leaseId: _leaseId, leaseExpiresAt: _leaseExpiresAt, ...withoutLease } = record;
+    if (record.source === "project-recovery") {
+      if (record.status === "running" && record.workOrderId)
+        withoutLease.recoveryRelease = { workOrderId: record.workOrderId };
+      delete withoutLease.workOrderId;
+    }
     const updated: RepairQueueRecord = {
       ...withoutLease,
       status: "pending",
@@ -618,6 +644,10 @@ export class RepairCoordinator {
           continue;
         const attempt = record.attempt + 1;
         const { leaseId: _leaseId, leaseExpiresAt: _leaseExpiresAt, ...withoutLease } = record;
+        if (record.source === "project-recovery") {
+          withoutLease.recoveryRelease = { chargedTaskId: null };
+          delete withoutLease.workOrderId;
+        }
         records[id] = {
           ...withoutLease,
           status: attempt >= REPAIR_MAX_ATTEMPTS ? "dead-letter" : "retry-wait",
@@ -670,6 +700,66 @@ export class RepairCoordinator {
   }
 }
 
+export function canSettleRecoveryArtifact(
+  queue: RepairQueueRecord,
+  taskId: string,
+  now: number,
+  expectedWorkOrderId?: string,
+): boolean {
+  if (queue.source !== "project-recovery") return true;
+  if (!queue.linkedTaskIds.includes(taskId)) return false;
+  const owner = taskId.startsWith("autopilot:")
+    ? taskId.slice("autopilot:".length)
+    : expectedWorkOrderId;
+  if (queue.status === "running")
+    return !!owner && canReturnFailedRecovery(queue, [`autopilot:${owner}`], now);
+  if (
+    queue.status === "leased" ||
+    queue.leaseId !== undefined ||
+    queue.leaseExpiresAt !== undefined ||
+    queue.workOrderId !== undefined
+  )
+    return false;
+  // Only replay the ledger projection for this settlement, even during backoff.
+  if (queue.recoveryRelease && "chargedTaskId" in queue.recoveryRelease)
+    return (
+      queue.recoveryRelease.chargedTaskId === taskId &&
+      queue.settledRecoveryTaskIds?.includes(taskId) === true
+    );
+  if (queue.recoveryRelease === undefined && queue.settledRecoveryTaskIds?.includes(taskId))
+    return true;
+  return (
+    queue.attempt < REPAIR_MAX_ATTEMPTS &&
+    queue.nextAttemptAt <= now &&
+    (queue.recoveryRelease === undefined || queue.recoveryRelease.workOrderId === owner)
+  );
+}
+
+// Historical links and repair timestamps can change during another dispatch.
+export function canReturnFailedRecovery(
+  queue: RepairQueueRecord,
+  failedTaskIds: readonly string[],
+  now: number,
+): boolean {
+  if (
+    isTerminal(queue.status) ||
+    queue.attempt >= REPAIR_MAX_ATTEMPTS ||
+    queue.nextAttemptAt > now ||
+    queue.status === "leased"
+  )
+    return false;
+  if (queue.status !== "running")
+    return (
+      queue.recoveryRelease === undefined &&
+      queue.workOrderId === undefined &&
+      queue.leaseId === undefined &&
+      queue.leaseExpiresAt === undefined
+    );
+  if (!queue.workOrderId) return false;
+  const owner = `autopilot:${queue.workOrderId}`;
+  return queue.linkedTaskIds.includes(owner) && failedTaskIds.includes(owner);
+}
+
 function isTerminal(status: RepairQueueStatus): boolean {
   return ["fixed", "blocked", "not-reproducible", "superseded", "dead-letter"].includes(status);
 }
@@ -679,6 +769,7 @@ function reopenTerminalRepairRecord(record: RepairQueueRecord, now: number): Rep
     leaseId: _leaseId,
     leaseExpiresAt: _leaseExpiresAt,
     workOrderId: _workOrderId,
+    recoveryRelease: _release,
     ...withoutLease
   } = record;
   return {

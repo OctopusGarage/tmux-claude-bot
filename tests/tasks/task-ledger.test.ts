@@ -1,7 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   classifyTaskFailure,
   DailyTaskLedger,
@@ -12,6 +12,7 @@ import {
 const originalStateDir = process.env.TCB_STATE_DIR;
 
 afterEach(() => {
+  vi.useRealTimers();
   if (originalStateDir === undefined) delete process.env.TCB_STATE_DIR;
   else process.env.TCB_STATE_DIR = originalStateDir;
 });
@@ -338,6 +339,36 @@ describe("DailyTaskLedger", () => {
         "Selected model is at capacity. Please try a different model.",
       ),
     ).toBe("agent-capacity");
+  });
+
+  describe.each([
+    ["autopilot-delegate", "autopilot:", "demo active delegated task"],
+    ["loop-engineering", "loop:demo:active-delegated-task:", "demo active-delegated-task"],
+  ] as const)("delegation identity for %s", (source, prefix, name) => {
+    it.each(["finish", "reload"])("ignores unrelated same-name success on %s", (phase) => {
+      vi.useFakeTimers({ now: 5000 });
+      process.env.TCB_STATE_DIR = mkdtempSync(join(tmpdir(), "tcb-delegation-"));
+      const ledger = new DailyTaskLedger();
+      const add = (scheduledAt: number) => {
+        const taskId = prefix + scheduledAt;
+        ledger.expect({ taskId, source, name, scheduledAt });
+        return taskId;
+      };
+      const finish = () => ledger.finish(add(4000), { endedAt: 4100, summary: "Guardian repair" });
+      if (phase === "reload") finish();
+      ledger.fail(add(1000), { endedAt: 1100, error: "investigation failed" });
+      ledger.markRepairStatus(prefix + 1000, { repairStatus: "running", updatedAt: 1200 });
+      add(2000);
+      ledger.start(add(3000), 3001);
+      expect(ledger.reconcileExpectedMissing(3100)).toBe(1);
+      expect(ledger.reconcileStaleRunning(3100, { timeoutMs: 50 })).toBe(1);
+      const before = ledger.listAll().slice(0, 3);
+      if (phase === "finish") finish();
+      const reloaded = new DailyTaskLedger();
+      expect(reloaded.reconcileSupersededFailures()).toBe(0);
+      expect(reloaded.reconcileSupersededFailures()).toBe(0);
+      expect(reloaded.listAll().slice(0, 3)).toEqual(before);
+    });
   });
 
   it("marks earlier unresolved same-job failures as superseded by later success", () => {

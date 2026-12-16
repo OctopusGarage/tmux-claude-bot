@@ -22,7 +22,13 @@ import {
   type RecoveryClassification,
   resolveConfiguredRecoveryTarget,
 } from "./project-recovery.js";
-import { REPAIR_MAX_ATTEMPTS, type RepairCoordinator } from "./repair-coordinator.js";
+import {
+  canReturnFailedRecovery,
+  canSettleRecoveryArtifact,
+  REPAIR_MAX_ATTEMPTS,
+  type RepairCoordinator,
+  type RepairQueueRecord,
+} from "./repair-coordinator.js";
 import type { ScheduledTaskRecord, ScheduledTaskRepairStatus } from "./task-ledger.js";
 
 type RecoveryRecord = ScheduledTaskRecord & { repairStatus: "pending" | "blocked" };
@@ -333,14 +339,12 @@ export async function runProjectRecoveryPass(input: {
       continue;
     }
     if (existing !== undefined && (existing.status === "leased" || existing.status === "running")) {
-      const hasTerminalLinkedWorkOrder = existing.linkedTaskIds.some((taskId) =>
-        terminalWorkOrders.some(
-          (record) =>
-            taskId === `autopilot:${record.workOrder.id}` ||
-            taskId.endsWith(`:${record.workOrder.id}`),
-        ),
-      );
-      if (!hasReservedWorkOrder && hasTerminalLinkedWorkOrder) {
+      const failedTaskIds = terminalWorkOrders
+        .filter(
+          ({ workOrder, state }) => workOrder.projectId === target.id && state.status === "failed",
+        )
+        .map(({ workOrder }) => `autopilot:${workOrder.id}`);
+      if (canReturnFailedRecovery(existing, failedTaskIds, input.now)) {
         const existingId = existing.id;
         input.coordinator.releaseToQueue(existingId, input.now);
         existing = input.coordinator.list().find((record) => record.id === existingId);
@@ -450,8 +454,7 @@ export async function runProjectRecoveryPass(input: {
       result.deferred++;
       continue;
     }
-    input.coordinator.linkTaskIds(queueRecord.id, [`autopilot:${dispatched.runId}`], input.now);
-    input.coordinator.markRunning(queueRecord.id, leaseId, input.now);
+    input.coordinator.markRunning(queueRecord.id, leaseId, input.now, dispatched.runId);
     for (const record of records) {
       input.updateRepairStatus(
         record.taskId,
@@ -852,6 +855,7 @@ export async function reconcileProjectRecoveryArtifacts(input: {
           record.source === "autopilot-delegate" &&
           record.taskId !== queueRecord.linkedTaskIds[0] &&
           ["failed", "missing", "running-timeout"].includes(record.status) &&
+          canSettleRecoveryArtifact(queueRecord, record.taskId, input.now) &&
           retryableBlockedRecoveryArtifact(record.reportPath),
       );
       const terminalRecord = [...retryableBlockedRecoveries].sort(
@@ -860,7 +864,7 @@ export async function reconcileProjectRecoveryArtifacts(input: {
       if (terminalRecord !== undefined) {
         const transitionedTaskIds = transitionRetryableArtifact({
           coordinator: input.coordinator,
-          queueRecordId: queueRecord.id,
+          queueRecord,
           terminalRecord,
           now: input.now,
           records: [...originals, ...retryableBlockedRecoveries],
@@ -870,6 +874,11 @@ export async function reconcileProjectRecoveryArtifacts(input: {
         for (const taskId of transitionedTaskIds) closedTaskIds.add(taskId);
         continue;
       }
+      // A stale child is not authority to reopen a repair or displace a newer owner.
+      if (
+        !canReturnFailedRecovery(queueRecord, failedDelegateIds(linkedRecoveryArtifacts), input.now)
+      )
+        continue;
       for (const recovery of linked.filter(
         (record) =>
           record.source === "autopilot-delegate" &&
@@ -977,6 +986,11 @@ export async function reconcileProjectRecoveryArtifacts(input: {
       continue;
     }
     if (supervisorPassed) {
+      if (
+        queueRecord !== undefined &&
+        !canReturnFailedRecovery(queueRecord, failedDelegateIds([record]), input.now)
+      )
+        continue;
       input.updateRepairStatus(
         record.taskId,
         "pending",
@@ -1006,7 +1020,7 @@ export async function reconcileProjectRecoveryArtifacts(input: {
       } else {
         transitionRetryableArtifact({
           coordinator: input.coordinator,
-          queueRecordId: queueRecord.id,
+          queueRecord,
           terminalRecord: record,
           now: input.now,
           records: [record],
@@ -1028,10 +1042,20 @@ export async function reconcileProjectRecoveryArtifacts(input: {
   return result;
 }
 
+function failedDelegateIds(records: readonly ScheduledTaskRecord[]): string[] {
+  return records
+    .filter(
+      (record) =>
+        record.source === "autopilot-delegate" &&
+        ["failed", "missing", "running-timeout"].includes(record.status),
+    )
+    .map((record) => record.taskId);
+}
+
 function transitionRetryableArtifact(input: {
   terminalRecord: ScheduledTaskRecord;
   coordinator: RepairCoordinator;
-  queueRecordId: string;
+  queueRecord: RepairQueueRecord;
   now: number;
   records: readonly ScheduledTaskRecord[];
   updateRepairStatus: (
@@ -1051,10 +1075,20 @@ function transitionRetryableArtifact(input: {
     summaryPath === undefined
       ? undefined
       : readJson(join(dirname(summaryPath), "system-gate.json"));
-  const released = input.coordinator.releaseForRetry(input.queueRecordId, input.now, {
+  const expectedWorkOrderId = typeof gate?.workOrderId === "string" ? gate.workOrderId : undefined;
+  if (
+    !canSettleRecoveryArtifact(
+      input.queueRecord,
+      input.terminalRecord.taskId,
+      input.now,
+      expectedWorkOrderId,
+    )
+  )
+    return taskIds;
+  const released = input.coordinator.releaseForRetry(input.queueRecord.id, input.now, {
     detachWorkOrder: true,
     settledTaskId: input.terminalRecord.taskId,
-    ...(typeof gate?.workOrderId === "string" ? { expectedWorkOrderId: gate.workOrderId } : {}),
+    ...(expectedWorkOrderId === undefined ? {} : { expectedWorkOrderId }),
   });
   const settled =
     released ??
@@ -1062,10 +1096,16 @@ function transitionRetryableArtifact(input: {
       .list()
       .find(
         (record) =>
-          record.id === input.queueRecordId &&
+          record.id === input.queueRecord.id &&
           record.workOrderId === undefined &&
           ["pending", "retry-wait", "dead-letter"].includes(record.status) &&
-          record.settledRecoveryTaskIds?.includes(input.terminalRecord.taskId),
+          record.settledRecoveryTaskIds?.includes(input.terminalRecord.taskId) &&
+          canSettleRecoveryArtifact(
+            record,
+            input.terminalRecord.taskId,
+            input.now,
+            expectedWorkOrderId,
+          ),
       );
   if (settled === undefined) return taskIds;
   const exhausted = settled.status === "dead-letter";
