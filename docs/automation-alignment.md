@@ -2018,6 +2018,9 @@ Resource Guardian bulk pane validation fails closed on every malformed row. Its
 diagnostic includes a one-based row number and a fixed validation category
 (`field-count`, `empty-session`, `invalid-pid`, or `unsafe-pid`). Only `field-count`
 adds a bounded tab-separated field count (`fields=1`, `fields=3`, or `fields=4+`).
+Collector diagnostics group exact validated failures by row and reason, including
+the optional field count. The prompt and new queue entries receive counts for up to 20 distinct
+groups in first-seen order. Unrelated failures stay out of collector evidence.
 Legacy and counted failures share the same diagnostic fingerprint. Never include
 session names, PIDs or raw pane output. A valid prefix does not authorize partial attribution.
 Historical generic snapshot failures need a fresh observation; they do not justify

@@ -16,17 +16,33 @@ export const RESOURCE_REPAIR_MAX_ATTEMPTS = 3;
 const COLLECTOR_REPAIR_FINGERPRINT = "resource-guardian:pane-snapshot-validation";
 
 /** Collector failure proves a bot diagnostic defect, never ownership of the observed load. */
-function hasCollectorDiagnosticEvidence(incident: ResourceIncident): boolean {
-  return (
-    incident.actions.filter(
-      (action) =>
-        action.kind === "resource-action" &&
-        action.outcome === "failed" &&
-        /^action preparation failed: Error: invalid tmux pane snapshot: row=[1-9]\d* reason=(field-count(?: fields=(?:1|3|4\+))?|empty-session|invalid-pid|unsafe-pid)$/.test(
-          action.reason,
-        ),
-    ).length >= 2
+function collectorFailures(incident: ResourceIncident) {
+  return incident.actions.filter(
+    (action) =>
+      action.kind === "resource-action" &&
+      action.outcome === "failed" &&
+      /^action preparation failed: Error: invalid tmux pane snapshot: row=[1-9]\d* reason=(field-count(?: fields=(?:1|3|4\+))?|empty-session|invalid-pid|unsafe-pid)$/.test(
+        action.reason,
+      ),
   );
+}
+
+function hasCollectorDiagnosticEvidence(incident: ResourceIncident): boolean {
+  return collectorFailures(incident).length >= 2;
+}
+
+function collectorEvidence(incident: ResourceIncident): string[] {
+  const counts = new Map<string, number>();
+  for (const { reason } of collectorFailures(incident)) {
+    const detail = reason.slice(reason.indexOf("row="));
+    counts.set(detail, (counts.get(detail) ?? 0) + 1);
+  }
+  return [...counts]
+    .slice(0, 20)
+    .map(
+      ([detail, count]) =>
+        `invalid tmux pane snapshot: ${count} occurrence${count === 1 ? "" : "s"} of ${detail}`,
+    );
 }
 
 function repairFingerprint(incident: ResourceIncident): string {
@@ -502,13 +518,9 @@ export function createProductionResourceRepairDispatcher(
     if (!deps.config.loopEngineering.supervisor.enabled)
       return { status: "blocked", detail: "loop supervisor is disabled" };
     const diagnosticOnly = hasCollectorDiagnosticEvidence(incident);
-    const evidence = incident.actions
-      .filter(
-        (action) =>
-          !diagnosticOnly || (action.kind === "resource-action" && action.outcome === "failed"),
-      )
-      .map((action) => action.reason)
-      .slice(-20);
+    const evidence = diagnosticOnly
+      ? collectorEvidence(incident)
+      : incident.actions.slice(-20).map((action) => action.reason);
     const session = sessionNameFromPath(repoPath, deps.config.projectSessionPrefix);
     return dispatchResourceGuardianRepair({
       now,

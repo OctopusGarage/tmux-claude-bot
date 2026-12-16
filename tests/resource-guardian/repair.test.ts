@@ -462,6 +462,17 @@ describe("selectResourceRepairCandidate", () => {
       },
     );
     const incident = collectorIncident();
+    const failure = incident.actions[0];
+    if (!failure) throw new Error("missing collector failure");
+    incident.actions.push(
+      { ...failure, reason: `${failure.reason} fields=3` },
+      ...Array.from({ length: 19 }, (_, index) => ({
+        ...failure,
+        reason: failure.reason.replace("row=1", `row=${index + 2}`),
+      })),
+      ...Array.from({ length: 22 }, () => failure),
+      { ...failure, reason: "unrelated failure with private details" },
+    );
     const result = await dispatcher(incident, 700_000);
     expect(result.status).toBe("queued");
     expect(coordinator.list()[0]).toMatchObject({
@@ -469,7 +480,13 @@ describe("selectResourceRepairCandidate", () => {
       workOrderId: "diagnostic-work-order",
     });
     expect(requirements[0]).toContain("Collector diagnosis only");
-    expect(requirements[0]).toContain("row=1 reason=field-count");
+    for (const evidence of [requirements[0], coordinator.list()[0]?.summaries[0]]) {
+      expect(evidence).toContain("24 occurrences of row=1 reason=field-count");
+      expect(evidence).toContain("1 occurrence of row=1 reason=field-count fields=3");
+      expect(evidence).toContain("row=19 reason=field-count");
+      expect(evidence).not.toContain("row=20 reason=field-count");
+      expect(evidence).not.toContain("private details");
+    }
     expect(incident.attribution).toBe("unknown");
   });
 
